@@ -60,7 +60,6 @@ internal static class SakiRealEsrgan
 
         int completed = 0;
         List<string> failures = new List<string>();
-        List<string> warnings = new List<string>();
         BackgroundWorker worker = new BackgroundWorker {
             WorkerReportsProgress = true, WorkerSupportsCancellation = true
         };
@@ -83,20 +82,16 @@ internal static class SakiRealEsrgan
             for (int i = 0; i < arquivos.Count; i++) {
                 if (worker.CancellationPending) { e.Cancel = true; return; }
                 string original = arquivos[i];
-                string workDir = null;
-                bool workDirCreated = false;
+                string temporario = null;
+                string destino = null;
+                bool sucesso = false;
                 try {
                     if (!File.Exists(original)) throw new FileNotFoundException("Input not found", original);
                     string ext = Path.GetExtension(original).ToLowerInvariant();
                     string entrada = original;
-                    string dir = Path.GetDirectoryName(original);
-                    workDir = Path.Combine(dir, ".saki-ai-" + Guid.NewGuid().ToString("N"));
-                    Directory.CreateDirectory(workDir);
-                    workDirCreated = true;
-                    string stagedOutput = Path.Combine(workDir, "output.png");
                     // O motor NCNN aceita JPG/PNG/WEBP. Formatos extras sao preparados em PNG.
                     if (ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp") {
-                        string temporario = Path.Combine(workDir, "input.png");
+                        temporario = Path.Combine(Path.GetTempPath(), "SAKI_AI_" + Guid.NewGuid().ToString("N") + ".png");
                         using (Image img = Program.CarregarImagem(original)) {
                             using (Bitmap bmp = new Bitmap(img)) bmp.Save(temporario, ImageFormat.Png);
                         }
@@ -104,12 +99,13 @@ internal static class SakiRealEsrgan
                     }
                     string baseName = Path.GetFileNameWithoutExtension(original);
                     string suffix = anime ? "anime" : "photo";
+                    string dir = Path.GetDirectoryName(original);
                     string name = baseName + "_SR" + escala + "x_" + suffix;
-                    string destino = Path.Combine(dir, name + ".png");
+                    destino = Path.Combine(dir, name + ".png");
                     for (int n = 2; File.Exists(destino); n++) {
                         destino = Path.Combine(dir, name + "_" + n + ".png");
                     }
-                    string args = "-i \"" + entrada + "\" -o \"" + stagedOutput + "\" -n " + modelo +
+                    string args = "-i \"" + entrada + "\" -o \"" + destino + "\" -n " + modelo +
                                   " -s " + escala + " -m \"" + modelDir + "\" -f png";
                     ProcessStartInfo psi = new ProcessStartInfo {
                         FileName = executavel, Arguments = args, WorkingDirectory = ferramenta,
@@ -119,34 +115,25 @@ internal static class SakiRealEsrgan
                     using (Process p = new Process()) {
                         p.StartInfo = psi;
                         if (!p.Start()) throw new InvalidOperationException("Could not launch Real-ESRGAN.");
-                        bool stopRequested = false;
                         while (!p.WaitForExit(250)) {
-                            if (worker.CancellationPending && !stopRequested) {
-                                stopRequested = true;
-                                try { p.Kill(); }
-                                catch (Exception ex) {
-                                    warnings.Add(Path.GetFileName(original) + ": could not stop AI process immediately: " + ex.Message);
-                                    worker.ReportProgress((int)(i * 100.0 / arquivos.Count), "Waiting for AI process to exit...");
-                                }
-                                // Do not remove the working files until the child has exited.
+                            if (worker.CancellationPending) {
+                                try { p.Kill(); } catch { }
+                                try { p.WaitForExit(); } catch { }
+                                e.Cancel = true;
+                                return;
                             }
                         }
-                        if (worker.CancellationPending) { e.Cancel = true; return; }
                         if (p.ExitCode != 0) throw new InvalidOperationException("Real-ESRGAN exit code: " + p.ExitCode);
                     }
-                    if (!File.Exists(stagedOutput) || new FileInfo(stagedOutput).Length == 0)
-                        throw new IOException("AI tool did not produce an output file.");
-                    if (worker.CancellationPending) { e.Cancel = true; return; }
-                    // File.Move on .NET Framework refuses to replace existing files.
-                    File.Move(stagedOutput, destino);
+                    if (!File.Exists(destino) || new FileInfo(destino).Length == 0)
+                        throw new IOException("AI tool did not produce a valid output file.");
                     completed++;
+                    sucesso = true;
                 }
                 catch (Exception ex) { failures.Add(Path.GetFileName(original) + ": " + ex.Message); }
                 finally {
-                    if (workDirCreated) {
-                        try { Directory.Delete(workDir, true); }
-                        catch (Exception ex) { warnings.Add("Could not remove working directory " + workDir + ": " + ex.Message); }
-                    }
+                    if (temporario != null) { try { File.Delete(temporario); } catch { } }
+                    if (!sucesso && destino != null) { try { File.Delete(destino); } catch { } }
                 }
                 worker.ReportProgress((int)((i + 1) * 100.0 / arquivos.Count),
                     (i + 1) + " / " + arquivos.Count + " — " + Path.GetFileName(original));
@@ -165,12 +152,8 @@ internal static class SakiRealEsrgan
                 message += "\n\nFailed: " + failures.Count;
                 for (int i = 0; i < Math.Min(4, failures.Count); i++) message += "\n" + failures[i];
             }
-            if (warnings.Count > 0) {
-                message += "\n\nWarnings: " + warnings.Count;
-                for (int i = 0; i < Math.Min(4, warnings.Count); i++) message += "\n" + warnings[i];
-            }
             MessageBox.Show(message, "SAKI | AI Resize", MessageBoxButtons.OK,
-                failures.Count == 0 && warnings.Count == 0 && e.Error == null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+                failures.Count == 0 && e.Error == null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         };
         progressForm.Shown += delegate { worker.RunWorkerAsync(); };
         progressForm.ShowDialog();

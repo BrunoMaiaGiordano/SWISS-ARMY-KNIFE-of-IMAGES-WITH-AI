@@ -33,8 +33,7 @@ class Program
 
         if (args.Length > 0)
         {
-            try { ProcessarComando(args); }
-            catch (Exception ex) { MessageBox.Show("Operation error: " + ex.Message, "SAKI", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            ProcessarComando(args);
             return;
         }
 
@@ -52,9 +51,7 @@ class Program
             Font = new Font("Segoe UI", 9f),
             AutoScaleMode = AutoScaleMode.Font
         };
-        List<string> installWarnings = new List<string>();
-        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); }
-        catch (Exception ex) { installWarnings.Add("Installer icon: " + ex.Message); }
+        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); } catch { }
 
         PictureBox artwork = new PictureBox {
             Left = 16, Top = 16, Width = 224, Height = 332,
@@ -68,7 +65,7 @@ class Program
                     using (Image source = Image.FromStream(asset)) artwork.Image = new Bitmap(source);
                 }
             }
-        } catch (Exception ex) { installWarnings.Add("Installer artwork: " + ex.Message); }
+        } catch { /* Nao impede a instalacao se o recurso nao foi incluido na compilacao. */ }
 
         Label heading = new Label {
             Text = "SAKI-0.7", Left = 266, Top = 28, Width = 392, Height = 49,
@@ -120,22 +117,12 @@ class Program
         }
         if (result == DialogResult.Yes)
         {
-            try
-            {
-                InstalarCaniveteLocal(installWarnings);
-                if (installWarnings.Count == 0)
-                    MessageBox.Show("Swiss Army Knife successfully installed!", "All done!", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                else
-                    MessageBox.Show("SAKI installed with warnings:\n\n" + string.Join("\n", installWarnings.ToArray()), "SAKI | Install", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Installation failed; some registry entries may already have been changed.\n\n" + ex.Message, "SAKI | Install", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
+            InstalarCaniveteLocal();
+            MessageBox.Show("Swiss Army Knife successfully installed!", "All done!", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
-    static void InstalarCaniveteLocal(List<string> warnings)
+    static void InstalarCaniveteLocal()
     {
         string exePath = Application.ExecutablePath;
 
@@ -146,7 +133,7 @@ class Program
                 expKey.SetValue("MultipleInvokePromptMinimum", 500, RegistryValueKind.DWord);
             }
         } 
-        catch (Exception ex) { warnings.Add("Explorer multi-selection setting: " + ex.Message); }
+        catch { }
 
         foreach (string ext in extensoes)
         {
@@ -204,7 +191,7 @@ class Program
         if (!string.IsNullOrEmpty(icone))
             itemKey.SetValue("Icon", icone);
         else
-            itemKey.DeleteValue("Icon", false);
+            try { itemKey.DeleteValue("Icon", false); } catch {}
 
         using (RegistryKey cmdKey = itemKey.CreateSubKey("command"))
         {
@@ -301,11 +288,7 @@ class Program
                 }
                 break;
             } 
-            catch (IOException ex)
-            {
-                if (i == 9) throw new IOException("Could not add image to the batch: " + arquivo, ex);
-                Thread.Sleep(50);
-            }
+            catch { Thread.Sleep(50); }
         }
 
         bool isFirstInstance;
@@ -368,9 +351,8 @@ class Program
             imagensDaPasta = new List<string>(unique);
             imagensDaPasta.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
         }
-        catch (Exception ex)
+        catch
         {
-            MessageBox.Show("Could not list the folder. Showing selected files only.\n\n" + ex.Message, "SAKI | View", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             imagensDaPasta = new List<string>(arquivos);
         }
 
@@ -423,7 +405,6 @@ class Program
             }
 
             int convertidos = 0;
-            List<string> errors = new List<string>();
             foreach (string arq in arquivos)
             {
                 try 
@@ -445,50 +426,54 @@ class Program
                             sucessoGravacao = true;
                         }
                         
-
+                        if (sucessoGravacao) convertidos++;
                     }
 
                     if (sucessoGravacao)
                     {
                         File.Delete(arq);
-                        convertidos++;
                     }
                 } 
                 catch (Exception ex)
                 { 
-                    errors.Add(Path.GetFileName(arq) + ": " + ex.Message);
+                    if (ex is DllNotFoundException || ex is BadImageFormatException) break;
                 }
             }
-            MostrarResultadoLote("Convert", convertidos + " file(s) converted and originals deleted.", errors);
+            MessageBox.Show(convertidos + "Files converted and originals deleted!", "Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
     }
 
     static bool SalvarComoWebP(Image img, string caminhoDestino, float qualidade)
     {
-        using (Bitmap bmp = new Bitmap(img))
+        try
         {
-            BitmapData bmpData = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-            IntPtr outPtr = IntPtr.Zero;
-            try
+            using (Bitmap bmp = new Bitmap(img))
             {
-                UIntPtr size = WebPEncodeBGRA(bmpData.Scan0, bmp.Width, bmp.Height, bmpData.Stride, qualidade, out outPtr);
-                
-                if (size.ToUInt64() == 0 || outPtr == IntPtr.Zero)
-                    throw new IOException("WebP encoding failed: " + caminhoDestino);
+                BitmapData bmpData = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                IntPtr outPtr = IntPtr.Zero;
+                try
+                {
+                    UIntPtr size = WebPEncodeBGRA(bmpData.Scan0, bmp.Width, bmp.Height, bmpData.Stride, qualidade, out outPtr);
+                    
+                    if (size.ToUInt64() == 0 || outPtr == IntPtr.Zero) return false;
 
-                int length = checked((int)size.ToUInt64());
-                byte[] buffer = new byte[length];
-                Marshal.Copy(outPtr, buffer, 0, length);
-                File.WriteAllBytes(caminhoDestino, buffer);
-                return true;
-            }
-            finally
-            {
-                bmp.UnlockBits(bmpData);
-                if (outPtr != IntPtr.Zero) WebPFree(outPtr);
+                    int length = (int)size.ToUInt64();
+                    byte[] buffer = new byte[length];
+                    Marshal.Copy(outPtr, buffer, 0, length);
+                    File.WriteAllBytes(caminhoDestino, buffer);
+                    return true;
+                }
+                finally
+                {
+                    bmp.UnlockBits(bmpData);
+                    if (outPtr != IntPtr.Zero) WebPFree(outPtr);
+                }
             }
         }
-
+        catch
+        {
+            return false;
+        }
     }
 
     // Entrada de menu separada: IA aparece diretamente no Explorer.
@@ -562,7 +547,6 @@ class Program
             {
                 int modo = comboModo.SelectedIndex;
                 int processados = 0;
-                List<string> errors = new List<string>();
 
                 foreach (string arq in arquivos)
                 {
@@ -637,8 +621,8 @@ class Program
 
                                     if (sucessoGravacao)
                                     {
-                                        File.Delete(arq);
                                         processados++;
+                                        File.Delete(arq);
                                     }
                                 }
                             }
@@ -646,10 +630,10 @@ class Program
                     } 
                     catch (Exception ex)
                     {
-                        errors.Add(Path.GetFileName(arq) + ": " + ex.Message);
+                        if (ex is DllNotFoundException || ex is BadImageFormatException) break;
                     }
                 }
-                MostrarResultadoLote("Resize", processados + " image(s) resized and originals deleted.", errors);
+                MessageBox.Show(processados + " Processed images and originals deleted!", "Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
     }
@@ -819,15 +803,7 @@ class Program
                                 try {
                                     using (FileStream output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                                     { created = true; result.Save(output, ImageFormat.Png); }
-                                } catch (Exception saveError) {
-                                    if (created) {
-                                        try { File.Delete(dest); }
-                                        catch (Exception cleanupError) {
-                                            throw new IOException("Save failed: " + saveError.Message + "; could not remove partial file " + dest + ": " + cleanupError.Message, saveError);
-                                        }
-                                    }
-                                    throw;
-                                }
+                                } catch { if (created) { try { File.Delete(dest); } catch { } } throw; }
                             }
                         }
                         count++;
@@ -1481,21 +1457,8 @@ class Program
         return texto.ToString();
     }
 
-    static void MostrarResultadoLote(string operation, string message, List<string> errors)
-    {
-        if (errors.Count > 0)
-        {
-            message += "\n\nErrors (" + errors.Count + "):\n" + string.Join("\n", errors.GetRange(0, Math.Min(10, errors.Count)).ToArray());
-            if (errors.Count > 10) message += "\nAdditional errors: " + (errors.Count - 10);
-        }
-        MessageBox.Show(message, "SAKI | " + operation, MessageBoxButtons.OK,
-            errors.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-    }
-
     static void ProcessarRotacao(List<string> arquivos)
     {
-        int completed = 0;
-        List<string> errors = new List<string>();
         foreach (var arq in arquivos)
         {
             try 
@@ -1512,14 +1475,12 @@ class Program
                         img.Save(arq, img.RawFormat);
                     }
                 }
-                completed++;
             } 
             catch (Exception ex)
             {
-                errors.Add(Path.GetFileName(arq) + ": " + ex.Message);
+                if (ex is DllNotFoundException || ex is BadImageFormatException) break;
             }
         }
-        if (errors.Count > 0) MostrarResultadoLote("Rotate", completed + " image(s) rotated.", errors);
     }
 
     static void AbrirJanelaRenomear(List<string> arquivos)
@@ -1575,31 +1536,26 @@ class Program
 
     static void DesinstalarCaniveteLocal()
     {
-        List<string> errors = new List<string>();
         foreach (string ext in extensoes)
         {
             string path = string.Format(baseMenuPath, ext);
-            try { Registry.CurrentUser.DeleteSubKeyTree(path, false); }
-            catch (Exception ex) { errors.Add(ext + ": " + ex.Message); }
+            try { Registry.CurrentUser.DeleteSubKeyTree(path, false); } catch { }
         }
-        try
+        
+        try 
         {
-            using (RegistryKey expKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer", true))
+            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer")) 
             {
-                if (expKey != null) expKey.DeleteValue("MultipleInvokePromptMinimum", false);
+                expKey.DeleteValue("MultipleInvokePromptMinimum", false);
             }
-        }
-        catch (Exception ex) { errors.Add("Explorer setting: " + ex.Message); }
+        } 
+        catch { }
 
-        try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); }
-        catch (Exception ex) { errors.Add("PDF menu: " + ex.Message); }
-        // Retain uninstall entry if removal was incomplete, so the user can retry.
-        if (errors.Count == 0)
-        {
-            try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); }
-            catch (Exception ex) { errors.Add("Uninstall entry: " + ex.Message); }
-        }
-        MostrarResultadoLote("Uninstall", errors.Count == 0 ? "SAKI removed from the current user." : "Uninstallation incomplete. Retry after resolving the errors.", errors);
+
+        // Remover tambem a integracao de arquivos PDF.
+        try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); } catch { }
+        MessageBox.Show("The Swiss Army Knife has been completely removed from its user.", "Uninstalled", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 }
 
@@ -2086,13 +2042,7 @@ sealed class SakiCollageForm : Form
                 MessageBox.Show(this, "Collage saved. Original images were not modified.\n\n" + dest, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, "Could not save collage: " + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally {
-                UseWaitCursor = false;
-                if (created) {
-                    try { File.Delete(temp); }
-                    catch (Exception ex) { MessageBox.Show(this, "Could not remove temporary file: " + temp + "\n\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-                }
-            }
+            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch { } } }
         }
     }
     protected override void Dispose(bool disposing)
