@@ -9,10 +9,10 @@ if not exist "%CSC%" (
 )
 
 "%CSC%" /win32icon:"icon.ico" /target:winexe /platform:x64 /optimize+ ^
- /out:"SAKI-0.3.exe" ^
+ /out:"SAKI-0.7.exe" ^
  /resource:"SAKI_InstallerArt.jpg",SAKI.InstallerArt ^
  /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
- "SAKI-PDF-0.3.cs" "PdfiumViewer.cs" "SakiRealEsrgan.cs"
+ "SAKI-PDF-0.7-NO-2x.cs" "PdfiumViewer.cs" "SakiRealEsrgan.cs"
 if errorlevel 1 (
  echo.
  echo Compillation mistakes. Review messages above.
@@ -20,7 +20,8 @@ if errorlevel 1 (
  exit /b 1
 )
 echo.
-echo SAKI-0.3.exe generated.
+echo SAKI-0.7.exe generated.
 echo For PDF: PUT pdfium.dll x64 from side EXE.
 echo For AI: look README.txt (motor and models from Real-ESRGAN).
 pause
+

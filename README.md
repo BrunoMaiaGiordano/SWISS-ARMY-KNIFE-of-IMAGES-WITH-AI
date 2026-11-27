@@ -1,12 +1,20 @@
+/¯¯¯¯/\¯¯¯¯\`·.''/¯¯¯¯/\¯¯¯¯\`·.'|¯¯¯¯|:|¯¯¯¯|`·.|¯¯¯¯|`·.
+\____\::¯¯¯¯`·.'|.·´`·.·|::|`·.·´`·|:::|·.·´`·.|/____/`·.'|.·´`·.·|:::
+____::\¯¯¯¯\`·.'|.·´`·.·|¨¨|       |:::|·.·´`·.|\¯¯¯¯\·./'|.·´`·.·|:::
+\____\/____/`·.'|____|::|____|:::|____|:|____|`·.|____|:::
+ '`·.:::::::::::::`·./'`·.:::::`·'`·.:::::`·.'`·.:::::`·`·.::::'`·.'`·.:::::`·.
 SWISS ARMY KNIFE of IMAGES
-<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/final_1170x658.png" alt="SAKI">
-SAKI-0.3 is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
-   Batch Explorer AI Upscale Image Enhancer
-   👁View/Slideshow: View images extremely quickly and start a slideshow by pressing the 'F' key, using the arrow keys to switch between images. .
-   🔀Convert image(s): Batch convert images between PNG, JPG, BMP, GIF, and WEBP formats.
-   📐Resize: Batch resize images to any size using a bilinear filter to avoid quality loss.
-   🌀 Rotate 90°: Batch rotate images by 90°.   
-   🆔 Batch Rename: Say goodbye to Windows' annoying renaming function—where images end up with names like "(01)" in parentheses. Simply enter a name, such    as "wedding_photos," and the program will handle the numbering within the folder.
+
+
+SAKI-0.1 is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
+
+👁View/Slideshow
+🔀Convert image(s)
+ASCII Art Support
+📐Resize
+<(o)> Resize With A.I.
+🌀 Rotate 90°
+🆔 Batch Rename
 
 
 INSTALLATION
@@ -24,6 +32,13 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32ico
 You can also compile it using Visual Studio. with a similar command. The installer contains libwebp.dll (BSD-3-Clause license), vcomp140.dll (Visual Studio)
 
 
+SAKI 0.5 - november, 21th, 2015
+===============================================
+New and awesome batch ASCII ART Support
+
+SAKI 0.4
+===============================================
+Removed the Option REAL-ESRGAN2x option. Its doesnt worked, creating mosaic artefacts on results.
 
 SAKI 0.3 - INSTALLER WITH ART + REAL-ESRGAN RESIZE
 ===============================================
@@ -101,18 +116,18 @@ SINGLE-FILE C# VERSION
 afterwards, it is embedded into the executable.
 
 
-SAKI-0.1 + PDFium | Modular integration (WinForms / .NET Framework)
+SAKI-0.4 AI Image Upscaler | Modular integration (WinForms / .NET Framework)
 =============================================================
 
 
 COMPILATION
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /out:SAKI-0.1-PDFium.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll SAKI-0.1.cs PdfiumViewer.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /platform:x64 /out:SAKI-PDF-0.4-NO-2x.exe /r:System.Windows.Forms.dll /r:System.Drawing.dll SAKI-0.1.cs PdfiumViewer.cs
 
 If you have a real .ico file, add /win32icon:icone.ico.
 
 INSTALLATION
-- Keep SAKI-0.1-PDFium.exe, pdfium.dll, and libwebp.dll in the same folder.
-- Run SAKI-0.1-PDFium.exe without parameters and confirm the installer prompts.
+- Keep SAKI-0.4-PDFium.exe, pdfium.dll, and libwebp.dll in the same folder.
+- Run SAKI-0.4-PDFium.exe without parameters and confirm the installer prompts.
 - The context menu will be registered for images and, separately, for PDFs.
 - If a previous installation exists, verify that the menu points
 to the new executable, and do not move the files after installation. COMMANDS
