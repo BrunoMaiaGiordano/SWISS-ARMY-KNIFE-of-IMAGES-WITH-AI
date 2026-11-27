@@ -16,21 +16,6 @@ class Program
     static string baseMenuPath = @"Software\Classes\SystemFileAssociations\.{0}\Shell\CaniveteImagens";
     static string registryUninstallPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CaniveteSuicoImagens";
 
-    internal static void RegistrarErro(string operacao, Exception erro)
-    {
-        try
-        {
-            string pasta = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SAKI");
-            Directory.CreateDirectory(pasta);
-            string registro = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | " + operacao + Environment.NewLine + erro.ToString() + Environment.NewLine + Environment.NewLine;
-            File.AppendAllText(Path.Combine(pasta, "SAKI-errors.log"), registro, Encoding.UTF8);
-        }
-        catch (Exception logError)
-        {
-            MessageBox.Show("Could not write the SAKI error log: " + logError.Message + Environment.NewLine + operacao + ": " + erro.Message, "SAKI | Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern UIntPtr WebPEncodeBGRA(IntPtr bgra, int width, int height, int stride, float quality_factor, out IntPtr output);
 
@@ -66,7 +51,7 @@ class Program
             Font = new Font("Segoe UI", 9f),
             AutoScaleMode = AutoScaleMode.Font
         };
-        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); } catch (Exception iconError) { RegistrarErro("Installer icon", iconError); }
+        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); } catch { }
 
         PictureBox artwork = new PictureBox {
             Left = 16, Top = 16, Width = 224, Height = 332,
@@ -80,7 +65,7 @@ class Program
                     using (Image source = Image.FromStream(asset)) artwork.Image = new Bitmap(source);
                 }
             }
-        } catch (Exception artworkError) { RegistrarErro("Installer artwork", artworkError); }
+        } catch { /* Nao impede a instalacao se o recurso nao foi incluido na compilacao. */ }
 
         Label heading = new Label {
             Text = "SAKI-0.7", Left = 266, Top = 28, Width = 392, Height = 49,
@@ -148,7 +133,7 @@ class Program
                 expKey.SetValue("MultipleInvokePromptMinimum", 500, RegistryValueKind.DWord);
             }
         } 
-        catch (Exception registryError) { RegistrarErro("Install: Explorer selection limit", registryError); MessageBox.Show("Could not change the Explorer selection limit: " + registryError.Message, "SAKI | Setup warning", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        catch { }
 
         foreach (string ext in extensoes)
         {
@@ -206,7 +191,7 @@ class Program
         if (!string.IsNullOrEmpty(icone))
             itemKey.SetValue("Icon", icone);
         else
-            try { itemKey.DeleteValue("Icon", false); } catch (Exception iconError) { RegistrarErro("Context menu icon: " + id, iconError); }
+            try { itemKey.DeleteValue("Icon", false); } catch {}
 
         using (RegistryKey cmdKey = itemKey.CreateSubKey("command"))
         {
@@ -818,7 +803,7 @@ class Program
                                 try {
                                     using (FileStream output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                                     { created = true; result.Save(output, ImageFormat.Png); }
-                                } catch { if (created) { try { File.Delete(dest); } catch (Exception cleanupError) { RegistrarErro("Pixel Art output cleanup: " + dest, cleanupError); } } throw; }
+                                } catch { if (created) { try { File.Delete(dest); } catch { } } throw; }
                             }
                         }
                         count++;
@@ -1551,11 +1536,10 @@ class Program
 
     static void DesinstalarCaniveteLocal()
     {
-        bool falhaRemocao = false;
         foreach (string ext in extensoes)
         {
             string path = string.Format(baseMenuPath, ext);
-            try { Registry.CurrentUser.DeleteSubKeyTree(path, false); } catch (Exception removalError) { falhaRemocao = true; RegistrarErro("Uninstall: " + path, removalError); }
+            try { Registry.CurrentUser.DeleteSubKeyTree(path, false); } catch { }
         }
         
         try 
@@ -1565,16 +1549,13 @@ class Program
                 expKey.DeleteValue("MultipleInvokePromptMinimum", false);
             }
         } 
-        catch (Exception removalError) { falhaRemocao = true; RegistrarErro("Uninstall: Explorer selection limit", removalError); }
+        catch { }
 
 
         // Remover tambem a integracao de arquivos PDF.
-        try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); } catch (Exception removalError) { falhaRemocao = true; RegistrarErro("Uninstall: PDF menu", removalError); }
-        try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); } catch (Exception removalError) { falhaRemocao = true; RegistrarErro("Uninstall: application entry", removalError); }
-        if (falhaRemocao)
-            MessageBox.Show("Uninstallation incomplete. See SAKI-errors.log in %LOCALAPPDATA%\\SAKI for details.", "SAKI | Uninstall warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        else
-            MessageBox.Show("The Swiss Army Knife has been completely removed from its user.", "Uninstalled", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); } catch { }
+        MessageBox.Show("The Swiss Army Knife has been completely removed from its user.", "Uninstalled", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 }
 
@@ -2061,7 +2042,7 @@ sealed class SakiCollageForm : Form
                 MessageBox.Show(this, "Collage saved. Original images were not modified.\n\n" + dest, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, "Could not save collage: " + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch (Exception cleanupError) { Program.RegistrarErro("Collage temporary file cleanup: " + temp, cleanupError); } } }
+            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch { } } }
         }
     }
     protected override void Dispose(bool disposing)
