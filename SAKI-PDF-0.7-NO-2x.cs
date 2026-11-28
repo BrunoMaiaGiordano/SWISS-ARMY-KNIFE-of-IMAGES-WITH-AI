@@ -146,11 +146,9 @@ class Program
 
                 using (RegistryKey shellKey = key.CreateSubKey("shell"))
                 {
-                    // Adicionado a primeira entrada "View" e removido todas as referências a arquivos .dll externos
                     ConfigurarItemMenu(shellKey, "0_View", "👁 View/Slideshow", "", string.Format("\"{0}\" -view \"%1\"", exePath));
                     ConfigurarItemMenu(shellKey, "1_Converter", "🔀 Convert image(s)", "", string.Format("\"{0}\" -convert \"%1\"", exePath));
                     ConfigurarItemMenu(shellKey, "2_Redimensionar", "📐 Resize", "", string.Format("\"{0}\" -resize \"%1\"", exePath));
-                    // Olho desenhado em ASCII; opcao propria para IA, sem mudar Resize normal.
                     ConfigurarItemMenu(shellKey, "2a_ResizeAI", "(<o>) Resize with AI", "", string.Format("\"{0}\" -resizeai \"%1\"", exePath));
                     ConfigurarItemMenu(shellKey, "2b_ASCIIArt", "₪ Convert to ASCII Art", "", string.Format("\"{0}\" -asciiart \"%1\"", exePath));
                     ConfigurarItemMenu(shellKey, "2c_PixelArt", "🫀 Pixel Art", "", string.Format("\"{0}\" -pixelart \"%1\"", exePath));
@@ -162,7 +160,6 @@ class Program
             }
         }
 
-        // PDF possui menu proprio: nao entra no array de formatos de imagem.
         using (RegistryKey pdfKey = Registry.CurrentUser.CreateSubKey(string.Format(baseMenuPath, "pdf")))
         {
             pdfKey.SetValue("MUIVerb", "Swiss Army Knife of Images");
@@ -247,7 +244,6 @@ class Program
         if (acao == "-uninstall") { DesinstalarCaniveteLocal(); return; }
         if (acao == "-about") { MostrarSobre(); return; }
 
-        // PDF: visualizador independente, sem passar pelo pipeline de imagens.
         if (acao == "-pdfview")
         {
             if (args.Length >= 2 && File.Exists(args[1]) &&
@@ -476,8 +472,6 @@ class Program
         }
     }
 
-    // Entrada de menu separada: IA aparece diretamente no Explorer.
-    // Reutiliza SakiRealEsrgan.cs (inalterado), incluindo correcao dos tiles do 0.3.1.
     static void AbrirJanelaRedimensionarIA(List<string> arquivos)
     {
         using (Form form = new Form {
@@ -517,14 +511,12 @@ class Program
                 int opcao = comboModo.SelectedIndex;
                 int escala = 4;
                 bool anime = opcao == 1;
-                // Fechar primeiro o seletor, antes de abrir a janela de progresso.
                 form.Hide();
                 SakiRealEsrgan.Executar(arquivos, escala, anime);
             }
         }
     }
 
-    // Resize convencional: apenas percentual, largura e altura.
     static void AbrirJanelaRedimensionar(List<string> arquivos)
     {
         Form form = new Form { Text = "Resize " + arquivos.Count + " image(s)", Width = 320, Height = 190, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
@@ -638,7 +630,6 @@ class Program
         }
     }
 
-    // Pixel Art: independent batch tool. PNG output, originals preserved.
     static void AbrirJanelaPixelArt(List<string> arquivos)
     {
         using (Form form = new Form {
@@ -732,7 +723,6 @@ class Program
                         PixelArtRotationDimensions(source.Width, source.Height, (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
                     else
                         PixelArtDimensions(source, convert, (int)size.Value, factors[scale.SelectedIndex], out w, out h);
-                    // Preview the low-resolution grid instead of allocating the full output.
                     using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
                         style.SelectedIndex, colorLimits[palette.SelectedIndex], dither.SelectedIndex == 1))
                     {
@@ -905,7 +895,6 @@ class Program
         return PixelArtResize(img, w, h, !convert || (w == img.Width && h == img.Height));
     }
 
-    // One pipeline for both the preview and batch export. Legacy mode remains available.
     static Bitmap PixelArtBuildGrid(Image img, bool convert, int longest, int style, int colors, bool dither)
     {
         int w, h;
@@ -1006,7 +995,6 @@ class Program
                             }
                             if (ink >= 0) chosen = ink;
                         }
-                        // Choose an actual sample close to the selected cluster mean.
                         int cr = rs[chosen] / counts[chosen], cg = gs[chosen] / counts[chosen], cb = bs[chosen] / counts[chosen];
                         int bestPixel = 0, bestDistance = int.MaxValue;
                         for (int i = 0; i < visible; i++)
@@ -1063,7 +1051,6 @@ class Program
         }
     }
 
-    // Restore missing corners of dark rectangular regions, without adding ink.
     // Require a coherent interior, exterior and support in both axial directions.
     static int[] PixelArtSquareCorners(int[] pixels, int w, int h)
     {
@@ -1106,7 +1093,6 @@ class Program
         return output;
     }
 
-    // Continue existing segments across short gaps, using the source as a guide.
     // Copy palette colors only; never draw a new outline.
     static int[] PixelArtRepairGaps(int[] pixels, int[] reference, int w, int h, int gap)
     {
@@ -1155,7 +1141,6 @@ class Program
         return output;
     }
 
-    // Complete supported right angles in both light and dark regions.
     static int[] PixelArtRestoreCorners(int[] pixels, int[] reference, int w, int h)
     {
         int[] output = (int[])pixels.Clone();
@@ -1194,7 +1179,6 @@ class Program
         return output;
     }
 
-    // Enforce stronger horizontal and vertical continuity for architectural shapes.
     // Prefer small information loss over broken rectangles and interrupted rows of windows.
     static int[] PixelArtRegularizeOrtho(int[] pixels, int[] reference, int w, int h, int passes)
     {
@@ -1213,7 +1197,6 @@ class Program
                 int current = PixelArtGeometryDistance(src, c);
                 int bestColor = c, bestScore = 0;
 
-                // Horizontal regularization.
                 int l = work[i - 1], r = work[i + 1];
                 if (((uint)l >> 24) >= 128 && ((uint)r >> 24) >= 128 && PixelArtGeometryDistance(l, r) <= similar)
                 {
@@ -1237,7 +1220,6 @@ class Program
                     }
                 }
 
-                // Vertical regularization.
                 int u = work[i - w], d = work[i + w];
                 if (((uint)u >> 24) >= 128 && ((uint)d >> 24) >= 128 && PixelArtGeometryDistance(u, d) <= similar)
                 {
@@ -1442,7 +1424,6 @@ class Program
         w = (int)finalW; h = (int)finalH;
     }
 
-    // Read/write ARGB rows rather than using GetPixel/SetPixel for millions of pixels.
     static int[] PixelArtReadArgb(Bitmap bitmap)
     {
         int w = bitmap.Width, h = bitmap.Height;
@@ -1623,7 +1604,6 @@ class Program
         {
             Color mean = box.Average();
             if (!crisp) { palette.Add(mean); continue; }
-            // Snap each median-cut center to an actual color from its own box.
             PixelArtColorCount best = null;
             int bestDistance = int.MaxValue;
             foreach (PixelArtColorCount c in box.Colors)
@@ -1680,7 +1660,6 @@ class Program
             histogram.TryGetValue(rgb, out count);
             histogram[rgb] = count + 1;
         }
-        // Already within the selected palette: preserve pixels exactly.
         if (histogram.Count <= limit) return;
         List<Color> palette = PixelArtMakePalette(histogram, limit, crisp);
         double[] er = dither ? new double[length] : null;
@@ -1862,7 +1841,6 @@ class Program
         return true;
     }
 
-    // ASCII Art: conversao de imagens para texto, sem alterar os originais.
     static void AbrirJanelaASCIIArt(List<string> arquivos)
     {
         using (Form form = new Form {
@@ -2076,14 +2054,12 @@ class Program
         catch { }
 
 
-        // Remover tambem a integracao de arquivos PDF.
         try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); } catch { }
         MessageBox.Show("The Swiss Army Knife has been completely removed from its user.", "Uninstalled", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 }
 
-// Classe dedicada para gerenciar a janela sem menus e atalhos de navegação nativos por Setas e Tela Cheia (F)
 class VisualizadorForm : Form
 {
     private List<string> imagens;
@@ -2188,7 +2164,6 @@ class VisualizadorForm : Form
     }
 }
 
-// Independent collage editor. Uses only the existing WinForms/GDI+ references.
 sealed class SakiCollageForm : Form
 {
     const int MaxImages = 100;
@@ -2421,7 +2396,6 @@ sealed class SakiCollageForm : Form
         {
             int row = i / cols, col = i % cols;
             int inRow = Math.Min(cols, n - row * cols);
-            // Center the incomplete final row rather than leaving empty slots on one side.
             int rowOffset = (cols - inRow) * (innerW + g * cols) / (2 * cols);
             int x0 = m + rowOffset + col * g + col * innerW / cols;
             int x1 = m + rowOffset + col * g + (col + 1) * innerW / cols;
