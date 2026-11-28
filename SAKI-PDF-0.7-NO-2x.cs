@@ -2540,7 +2540,7 @@ sealed class SakiCollageForm : Form
                 MessageBox.Show(this, "Collage saved. Original images were not modified.\n\n" + dest, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, "Could not save collage: " + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch { } } }
+            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch {/*Its not a real problem*/ } } }
         }
     }
     protected override void Dispose(bool disposing)
