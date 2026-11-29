@@ -1,3 +1,5 @@
+[![aislop](https://badges.scanaislop.com/score/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI.svg)](https://scanaislop.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI)
+
 /¯¯¯¯/\¯¯¯¯\`·.''/¯¯¯¯/\¯¯¯¯\`·.'|¯¯¯¯|:|¯¯¯¯|`·.|¯¯¯¯|`·.
 \____\::¯¯¯¯`·.'|.·´`·.·|::|`·.·´`·|:::|·.·´`·.|/____/`·.'|.·´`·.·|:::
 ____::\¯¯¯¯\`·.'|.·´`·.·|¨¨|       |:::|·.·´`·.|\¯¯¯¯\·./'|.·´`·.·|:::
