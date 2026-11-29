@@ -5,7 +5,6 @@ using System.Drawing.Imaging;
 using System.Windows.Forms;
 using Microsoft.Win32;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Threading;
 using System.Runtime.InteropServices;
 using System.Reflection;
@@ -26,22 +25,61 @@ class Program
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern void WebPFree(IntPtr ptr);
 
-    internal static void LogIgnorado(string contexto, Exception ex)
+    const string ExplorerKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer";
+    const int AxisRunLimit = 3;
+
+    static readonly Point[] PixelArtAxes = { new Point(1, 0), new Point(0, 1), new Point(1, 1), new Point(1, -1) };
+
+    internal static bool TentarExcluirArquivo(string caminho)
     {
-        Debug.WriteLine("[SAKI] " + contexto + ": " + ex.Message);
+        try { File.Delete(caminho); return true; }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
-    internal static void TentarExcluirArquivo(string caminho)
+    static bool TentarRemoverChave(string caminho)
     {
-        try { File.Delete(caminho); }
-        catch (IOException ex) { LogIgnorado("excluir " + caminho, ex); }
-        catch (UnauthorizedAccessException ex) { LogIgnorado("excluir " + caminho, ex); }
+        try { Registry.CurrentUser.DeleteSubKeyTree(caminho, false); return true; }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (System.Security.SecurityException) { return false; }
     }
 
-    static void TentarRemoverChave(string caminho)
+    static bool DefinirPromptMultiplo(bool ativar)
     {
-        try { Registry.CurrentUser.DeleteSubKeyTree(caminho, false); }
-        catch (Exception ex) { LogIgnorado("remover chave " + caminho, ex); }
+        try
+        {
+            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(ExplorerKeyPath))
+            {
+                if (ativar) expKey.SetValue("MultipleInvokePromptMinimum", 500, RegistryValueKind.DWord);
+                else expKey.DeleteValue("MultipleInvokePromptMinimum", false);
+            }
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (System.Security.SecurityException) { return false; }
+    }
+
+    static Icon TentarObterIcone(string caminho)
+    {
+        try { return Icon.ExtractAssociatedIcon(caminho); }
+        catch (ArgumentException) { return null; }
+        catch (IOException) { return null; }
+    }
+
+    static Bitmap CarregarArteInstalador()
+    {
+        try
+        {
+            using (Stream asset = Assembly.GetExecutingAssembly().GetManifestResourceStream("SAKI.InstallerArt"))
+            {
+                if (asset == null) return null;
+                using (Image source = Image.FromStream(asset)) return new Bitmap(source);
+            }
+        }
+        catch (ArgumentException) { return null; }
+        catch (ExternalException) { return null; }
     }
 
     [STAThread]
@@ -70,8 +108,7 @@ class Program
             Font = new Font("Segoe UI", 9f),
             AutoScaleMode = AutoScaleMode.Font
         };
-        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); }
-        catch (Exception ex) { LogIgnorado("icone do instalador", ex); }
+        installForm.Icon = TentarObterIcone(exePath);
 
         PictureBox artwork = new PictureBox {
             Left = 16, Top = 16, Width = 224, Height = 332,
@@ -79,14 +116,7 @@ class Program
             BackColor = Color.FromArgb(245, 239, 248),
             BorderStyle = BorderStyle.FixedSingle
         };
-        try {
-            using (Stream asset = Assembly.GetExecutingAssembly().GetManifestResourceStream("SAKI.InstallerArt")) {
-                if (asset != null) {
-                    using (Image source = Image.FromStream(asset)) artwork.Image = new Bitmap(source);
-                }
-            }
-        }
-        catch (Exception ex) { LogIgnorado("arte do instalador", ex); }
+        artwork.Image = CarregarArteInstalador();
 
         Label heading = new Label {
             Text = "SAKI-0.8", Left = 266, Top = 28, Width = 392, Height = 49,
@@ -147,14 +177,7 @@ class Program
     {
         string exePath = Application.ExecutablePath;
 
-        try 
-        {
-            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer")) 
-            {
-                expKey.SetValue("MultipleInvokePromptMinimum", 500, RegistryValueKind.DWord);
-            }
-        }
-        catch (Exception ex) { LogIgnorado("MultipleInvokePromptMinimum", ex); }
+        DefinirPromptMultiplo(true);
 
         foreach (string ext in extensoes)
         {
@@ -373,9 +396,12 @@ class Program
             imagensDaPasta = new List<string>(unique);
             imagensDaPasta.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
         }
-        catch (Exception ex)
+        catch (IOException)
         {
-            LogIgnorado("listar pasta", ex);
+            imagensDaPasta = new List<string>(arquivos);
+        }
+        catch (UnauthorizedAccessException)
+        {
             imagensDaPasta = new List<string>(arquivos);
         }
 
@@ -493,9 +519,8 @@ class Program
                 }
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            LogIgnorado("salvar WebP", ex);
             return false;
         }
     }
@@ -658,245 +683,355 @@ class Program
         }
     }
 
+    sealed class PixelArtOptions
+    {
+        public bool ConvertMode, RotateMode, RotSprite, Dither;
+        public int Angle, Longest, Style, Factor, MaxColors;
+    }
+
     static void AbrirJanelaPixelArt(List<string> arquivos)
     {
-        using (Form form = new Form {
-            Text = "SAKI | Pixel Art - " + arquivos.Count + " image(s)",
-            ClientSize = new Size(590, 531), FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen,
-            Font = new Font("Segoe UI", 9f), AutoScaleMode = AutoScaleMode.Font
-        })
+        PixelArtOptions options;
+        using (PixelArtForm form = new PixelArtForm(arquivos))
         {
-            Label lblMode = new Label { Text = "Mode:", Left = 16, Top = 20, Width = 110 };
-            ComboBox mode = new ComboBox { Left = 130, Top = 16, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
-            mode.Items.AddRange(new string[] { "Convert to Pixel Art", "Upscale existing Pixel Art (Nearest Neighbor)", "Rotate Pixel Art" });
-            mode.SelectedIndex = 0;
-            Label lblPreset = new Label { Text = "Template:", Left = 16, Top = 57, Width = 110 };
-            ComboBox preset = new ComboBox { Left = 130, Top = 53, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
-            preset.Items.AddRange(new string[] {
-                "Custom", "Character Small (32 px)", "Character Medium (64 px)",
-                "Character Portrait (96 px)", "Scene Retro (160 px)",
-                "Scene Standard (320 px)", "Scene Detailed (480 px)", "Scene HD (640 px)",
-                "Vegetation Standard (320 px)", "Vegetation Detailed (384 px)",
-                "Urban Standard (384 px)", "Tile 16 px", "Tile 32 px",
-                "Lineless Geometry V3 (384 px)"
-            });
-            preset.SelectedIndex = 0;
-            // Longest side, palette size, integer scale, conversion index.
-            int[,] presets = {
-                { 32,  16, 8, 0 }, { 64,  32, 6, 0 }, { 96,  64, 6, 0 },
-                { 160, 32, 8, 3 }, { 320,128, 6, 3 }, { 480,256, 4, 3 }, { 640,256, 3, 3 },
-                { 320,128, 6, 3 }, { 384,128, 5, 3 }, { 384,128, 5, 3 },
-                { 16,  16,16, 1 }, { 32,  32, 8, 1 },
-                { 384,128, 3, 5 }
+            if (form.ShowDialog() != DialogResult.OK) return;
+            options = form.GetOptions();
+        }
+        ProcessarPixelArtLote(arquivos, options);
+    }
+
+    static void ProcessarPixelArtLote(List<string> arquivos, PixelArtOptions options)
+    {
+        int count = 0;
+        List<string> errors = new List<string>();
+        foreach (string arq in arquivos)
+        {
+            try { SalvarPixelArt(arq, options); count++; }
+            catch (Exception ex) { errors.Add(Path.GetFileName(arq) + ": " + ex.Message); }
+        }
+        string message = count + " Pixel Art PNG file(s) created. Originals kept.";
+        if (errors.Count > 0) message += "\n\nErrors (" + errors.Count + "):\n" + string.Join("\n", errors.GetRange(0, Math.Min(5, errors.Count)).ToArray());
+        MessageBox.Show(message, "SAKI | Pixel Art", MessageBoxButtons.OK, errors.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+    }
+
+    static void SalvarPixelArt(string arquivo, PixelArtOptions o)
+    {
+        using (Image img = CarregarImagem(arquivo))
+        {
+            int w, h;
+            if (o.RotateMode)
+            {
+                Size rotatedSize = PixelArtRotationDimensions(img.Width, img.Height, o.Angle, o.RotSprite, o.Factor);
+                w = rotatedSize.Width; h = rotatedSize.Height;
+            }
+            else PixelArtDimensions(img, o.ConvertMode, o.Longest, o.Factor, out w, out h);
+            using (Bitmap grid = PixelArtBuildGrid(img, o.ConvertMode, o.Longest, o.Style, o.MaxColors, o.Dither))
+            using (Bitmap rotated = o.RotateMode ? PixelArtRotate(grid, o.Angle, o.RotSprite) : null)
+            using (Bitmap result = PixelArtExactScale(rotated ?? grid, w, h))
+            {
+                string operation = o.RotateMode
+                    ? (o.RotSprite ? "_RotSprite_" : "_RotateNN_") + o.Angle + "deg_"
+                    : "_PixelArt_";
+                string stem = Path.Combine(Path.GetDirectoryName(arquivo), Path.GetFileNameWithoutExtension(arquivo) + operation + w + "x" + h);
+                SalvarPngSemSobrescrever(result, stem);
+            }
+        }
+    }
+
+    static void SalvarPngSemSobrescrever(Bitmap image, string stem)
+    {
+        string dest = stem + ".png";
+        int n = 2;
+        while (File.Exists(dest)) dest = stem + "_" + (n++) + ".png";
+        // CreateNew prevents overwriting even if another process creates this name.
+        bool created = false;
+        try
+        {
+            using (FileStream output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            { created = true; image.Save(output, ImageFormat.Png); }
+        }
+        catch { if (created) TentarExcluirArquivo(dest); throw; }
+    }
+
+    static string PixelArtInfoText(bool convert, bool rotate, int style)
+    {
+        if (rotate) return "Positive angles rotate clockwise. Transparent canvas; originals are kept.";
+        if (convert && style == 3) return "Scenic: try 240-320 px, 64-128 colors. Bayer dithering is optional. Originals are kept.";
+        if (convert && style == 5) return "Lineless Geometry V3: strict geometry. Recommended: 384 px, 128 colors, 3x, no dithering. Originals are kept.";
+        if (convert && style == 4) return "Lineless: reduces dark strokes, adds no outlines. Try 384-512 px, 128-256 colors. Originals are kept.";
+        if (convert && style != 2) return "Hard pixel edges, binary transparency. Try 64-128 px, 32-64 colors, no dithering. Originals are kept.";
+        return "New PNG files. Originals are kept.";
+    }
+
+    sealed class PixelArtForm : Form
+    {
+        static readonly int[] Factors = { 1, 2, 3, 4, 5, 6, 8, 16 };
+        static readonly int[] ColorLimits = { 0, 4, 8, 16, 32, 64, 128, 256 };
+        static readonly string[] PresetNames = {
+            "Custom", "Character Small (32 px)", "Character Medium (64 px)",
+            "Character Portrait (96 px)", "Scene Retro (160 px)",
+            "Scene Standard (320 px)", "Scene Detailed (480 px)", "Scene HD (640 px)",
+            "Vegetation Standard (320 px)", "Vegetation Detailed (384 px)",
+            "Urban Standard (384 px)", "Tile 16 px", "Tile 32 px",
+            "Lineless Geometry V3 (384 px)"
+        };
+        // Longest side, palette size, integer scale, conversion index.
+        static readonly int[,] Presets = {
+            { 32,  16, 8, 0 }, { 64,  32, 6, 0 }, { 96,  64, 6, 0 },
+            { 160, 32, 8, 3 }, { 320,128, 6, 3 }, { 480,256, 4, 3 }, { 640,256, 3, 3 },
+            { 320,128, 6, 3 }, { 384,128, 5, 3 }, { 384,128, 5, 3 },
+            { 16,  16,16, 1 }, { 32,  32, 8, 1 },
+            { 384,128, 3, 5 }
+        };
+
+        Label lblMode, lblPreset, lblSize, lblScale, lblPalette, lblDither;
+        Label lblAngle, lblAlgorithm, lblStyle, lblBefore, lblAfter, info;
+        ComboBox mode, preset, scale, palette, dither, algorithm, style;
+        NumericUpDown size, angle;
+        PictureBox before, after;
+        Button ok;
+        Image source;
+        bool applyingPreset, changingDither;
+        int previousMode, previousScale;
+
+        public PixelArtForm(List<string> arquivos)
+        {
+            Text = "SAKI | Pixel Art - " + arquivos.Count + " image(s)";
+            ClientSize = new Size(590, 531);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            Font = new Font("Segoe UI", 9f);
+            AutoScaleMode = AutoScaleMode.Font;
+            BuildControls();
+            LoadSource(arquivos[0]);
+            WireEvents();
+            UpdatePreview();
+        }
+
+        static Label NewLabel(string text, int left, int top, int width)
+        {
+            return new Label { Text = text, Left = left, Top = top, Width = width };
+        }
+
+        static ComboBox NewCombo(int left, int top, int width, int selected, params string[] items)
+        {
+            ComboBox box = new ComboBox { Left = left, Top = top, Width = width, DropDownStyle = ComboBoxStyle.DropDownList };
+            box.Items.AddRange(items);
+            box.SelectedIndex = selected;
+            return box;
+        }
+
+        static PictureBox NewPreviewBox(int left, int width)
+        {
+            return new PictureBox {
+                Left = left, Top = 276, Width = width, Height = 150,
+                BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White,
+                SizeMode = PictureBoxSizeMode.CenterImage
             };
-            Label lblSize = new Label { Text = "Longest side (px):", Left = 16, Top = 94, Width = 112 };
-            NumericUpDown size = new NumericUpDown { Left = 130, Top = 90, Width = 105, Minimum = 8, Maximum = 640, Value = 96 };
-            Label lblScale = new Label { Text = "Output scale:", Left = 267, Top = 94, Width = 110 };
-            ComboBox scale = new ComboBox { Left = 380, Top = 90, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
-            scale.Items.AddRange(new string[] { "1x (native size)", "2x", "3x", "4x", "5x", "6x", "8x", "16x" });
-            scale.SelectedIndex = 3;
-            Label lblPalette = new Label { Text = "Color palette:", Left = 16, Top = 131, Width = 110 };
-            ComboBox palette = new ComboBox { Left = 130, Top = 127, Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
-            palette.Items.AddRange(new string[] { "Original colors", "4 colors", "8 colors", "16 colors", "32 colors", "64 colors", "128 colors", "256 colors" });
-            palette.SelectedIndex = 5;
-            int[] colorLimits = { 0, 4, 8, 16, 32, 64, 128, 256 };
-            Label lblDither = new Label { Text = "Dithering:", Left = 267, Top = 131, Width = 110 };
-            ComboBox dither = new ComboBox { Left = 380, Top = 127, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
-            dither.Items.AddRange(new string[] { "None", "Floyd-Steinberg" });
-            dither.SelectedIndex = 0;
-            Label lblAngle = new Label { Text = "Angle (degrees):", Left = 16, Top = 168, Width = 110 };
-            NumericUpDown angle = new NumericUpDown { Left = 130, Top = 164, Width = 130, Minimum = -180, Maximum = 180, Value = 45 };
-            Label lblAlgorithm = new Label { Text = "Rotation:", Left = 267, Top = 168, Width = 110 };
-            ComboBox algorithm = new ComboBox { Left = 380, Top = 164, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
-            algorithm.Items.AddRange(new string[] { "RotSprite (8x Scale2x)", "Nearest Neighbor" });
-            algorithm.SelectedIndex = 0;
-            Label lblStyle = new Label { Text = "Conversion:", Left = 16, Top = 203, Width = 110 };
-            ComboBox style = new ComboBox { Left = 130, Top = 199, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
-            style.Items.AddRange(new string[] { "Crisp sprites (preserve dark outlines)", "Crisp colors (dominant color)", "Classic (bicubic)", "Scenic Pixel Art (adaptive palette)", "Lineless Pixel Art (color regions)", "Lineless Geometry V3 (square corners)" });
-            style.SelectedIndex = 0;
-            Label lblBefore = new Label { Text = "Original (first selected image)", Left = 16, Top = 255, Width = 270 };
-            Label lblAfter = new Label { Text = "Pixel Art preview", Left = 304, Top = 255, Width = 266 };
-            PictureBox before = new PictureBox { Left = 16, Top = 276, Width = 270, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
-            PictureBox after = new PictureBox { Left = 304, Top = 276, Width = 266, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
-            Label info = new Label { Text = "New PNG files. Originals are kept.", Left = 16, Top = 434, Width = 558, Height = 52 };
-            Button ok = new Button { Text = "Execute", Left = 462, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.OK };
+        }
+
+        void BuildControls()
+        {
+            lblMode = NewLabel("Mode:", 16, 20, 110);
+            mode = NewCombo(130, 16, 440, 0, "Convert to Pixel Art", "Upscale existing Pixel Art (Nearest Neighbor)", "Rotate Pixel Art");
+            lblPreset = NewLabel("Template:", 16, 57, 110);
+            preset = NewCombo(130, 53, 440, 0, PresetNames);
+            lblSize = NewLabel("Longest side (px):", 16, 94, 112);
+            size = new NumericUpDown { Left = 130, Top = 90, Width = 105, Minimum = 8, Maximum = 640, Value = 96 };
+            lblScale = NewLabel("Output scale:", 267, 94, 110);
+            scale = NewCombo(380, 90, 190, 3, "1x (native size)", "2x", "3x", "4x", "5x", "6x", "8x", "16x");
+            lblPalette = NewLabel("Color palette:", 16, 131, 110);
+            palette = NewCombo(130, 127, 130, 5, "Original colors", "4 colors", "8 colors", "16 colors", "32 colors", "64 colors", "128 colors", "256 colors");
+            lblDither = NewLabel("Dithering:", 267, 131, 110);
+            dither = NewCombo(380, 127, 190, 0, "None", "Floyd-Steinberg");
+            lblAngle = NewLabel("Angle (degrees):", 16, 168, 110);
+            angle = new NumericUpDown { Left = 130, Top = 164, Width = 130, Minimum = -180, Maximum = 180, Value = 45 };
+            lblAlgorithm = NewLabel("Rotation:", 267, 168, 110);
+            algorithm = NewCombo(380, 164, 190, 0, "RotSprite (8x Scale2x)", "Nearest Neighbor");
+            lblStyle = NewLabel("Conversion:", 16, 203, 110);
+            style = NewCombo(130, 199, 440, 0, "Crisp sprites (preserve dark outlines)", "Crisp colors (dominant color)", "Classic (bicubic)", "Scenic Pixel Art (adaptive palette)", "Lineless Pixel Art (color regions)", "Lineless Geometry V3 (square corners)");
+            lblBefore = NewLabel("Original (first selected image)", 16, 255, 270);
+            lblAfter = NewLabel("Pixel Art preview", 304, 255, 266);
+            before = NewPreviewBox(16, 270);
+            after = NewPreviewBox(304, 266);
+            info = new Label { Text = "New PNG files. Originals are kept.", Left = 16, Top = 434, Width = 558, Height = 52 };
+            ok = new Button { Text = "Execute", Left = 462, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.OK };
             Button cancel = new Button { Text = "Cancel", Left = 346, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.Cancel };
-            form.Controls.AddRange(new Control[] { lblMode, mode, lblPreset, preset, lblSize, size, lblScale, scale, lblPalette, palette, lblDither, dither, lblAngle, angle, lblAlgorithm, algorithm, lblStyle, style, lblBefore, lblAfter, before, after, info, ok, cancel });
-            form.AcceptButton = ok;
-            form.CancelButton = cancel;
-            int[] factors = { 1, 2, 3, 4, 5, 6, 8, 16 };
-            Image source = null;
+            Controls.AddRange(new Control[] { lblMode, mode, lblPreset, preset, lblSize, size, lblScale, scale, lblPalette, palette, lblDither, dither, lblAngle, angle, lblAlgorithm, algorithm, lblStyle, style, lblBefore, lblAfter, before, after, info, ok, cancel });
+            AcceptButton = ok;
+            CancelButton = cancel;
+        }
+
+        void LoadSource(string path)
+        {
             // A failed first preview does not prevent processing the rest of the batch.
-            try { source = CarregarImagem(arquivos[0]); before.Image = PixelArtPreview(source, 268, 148, false); }
+            try { source = CarregarImagem(path); before.Image = PixelArtPreview(source, 268, 148, false); }
             catch (Exception ex) { lblBefore.Text = "Preview unavailable"; info.Text = ex.Message; }
-            bool applyingPreset = false;
-            Action update = delegate {
-                if (applyingPreset) return;
-                bool convert = mode.SelectedIndex == 0;
-                bool rotate = mode.SelectedIndex == 2;
-                angle.Enabled = lblAngle.Enabled = algorithm.Enabled = lblAlgorithm.Enabled = rotate;
-                preset.Enabled = lblPreset.Enabled = convert;
-                size.Enabled = lblSize.Enabled = convert;
-                style.Enabled = lblStyle.Enabled = convert;
-                palette.Enabled = lblPalette.Enabled = convert;
-                dither.Enabled = lblDither.Enabled = convert && colorLimits[palette.SelectedIndex] > 0;
-                if (source == null) return;
-                Image old = after.Image;
-                after.Image = null;
-                if (old != null) old.Dispose();
-                try {
-                    int w, h;
-                    if (rotate)
-                        PixelArtRotationDimensions(source.Width, source.Height, (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
-                    else
-                        PixelArtDimensions(source, convert, (int)size.Value, factors[scale.SelectedIndex], out w, out h);
-                    using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
-                        style.SelectedIndex, colorLimits[palette.SelectedIndex], dither.SelectedIndex == 1))
-                    {
-                        if (rotate)
-                        {
-                            using (Bitmap rotated = PixelArtRotate(grid, (int)angle.Value, algorithm.SelectedIndex == 0))
-                                after.Image = PixelArtPreview(rotated, 264, 148, true);
-                        }
-                        else after.Image = PixelArtPreview(grid, 264, 148, true);
-                    }
-                    lblAfter.Text = "Pixel Art preview - " + w + " x " + h + " px";
-                    info.Text = rotate
-                        ? "Positive angles rotate clockwise. Transparent canvas; originals are kept."
-                        : (convert && style.SelectedIndex == 3
-                            ? "Scenic: try 240-320 px, 64-128 colors. Bayer dithering is optional. Originals are kept."
-                            : (convert && style.SelectedIndex == 5
-                                ? "Lineless Geometry V3: strict geometry. Recommended: 384 px, 128 colors, 3x, no dithering. Originals are kept."
-                                : convert && style.SelectedIndex == 4
-                                ? "Lineless: reduces dark strokes, adds no outlines. Try 384-512 px, 128-256 colors. Originals are kept."
-                                : (convert && style.SelectedIndex != 2
-                                    ? "Hard pixel edges, binary transparency. Try 64-128 px, 32-64 colors, no dithering. Originals are kept."
-                                    : "New PNG files. Originals are kept.")));
-                    if (convert)
-                    {
-                        int nativeW, nativeH;
-                        PixelArtBaseSize(source, true, (int)size.Value, out nativeW, out nativeH);
-                        info.Text = "Native: " + nativeW + " x " + nativeH + " px. " + info.Text;
-                    }
-                    ok.Enabled = true;
-                } catch (Exception ex) { lblAfter.Text = "Preview unavailable"; info.Text = ex.Message; ok.Enabled = false; }
-            };
-            // Rotation starts at native size; restore the previous resize scale on exit.
-            int previousMode = mode.SelectedIndex, previousScale = scale.SelectedIndex;
-            mode.SelectedIndexChanged += delegate {
-                int nextMode = mode.SelectedIndex;
-                if (nextMode != 0) preset.SelectedIndex = 0;
-                if (nextMode == 2 && previousMode != 2)
-                {
-                    previousScale = scale.SelectedIndex;
-                    previousMode = nextMode;
-                    if (scale.SelectedIndex != 0) scale.SelectedIndex = 0;
-                    else update();
-                }
-                else if (previousMode == 2 && nextMode != 2)
-                {
-                    previousMode = nextMode;
-                    if (scale.SelectedIndex != previousScale) scale.SelectedIndex = previousScale;
-                    else update();
-                }
-                else { previousMode = nextMode; update(); }
-            };
-            Action manualUpdate = delegate {
-                if (applyingPreset) return;
-                if (preset.SelectedIndex > 0) preset.SelectedIndex = 0;
-                update();
-            };
-            preset.SelectedIndexChanged += delegate {
-                int index = preset.SelectedIndex - 1;
-                if (index < 0 || mode.SelectedIndex != 0) return;
-                applyingPreset = true;
-                try
-                {
-                    size.Value = presets[index, 0];
-                    palette.SelectedIndex = Array.IndexOf(colorLimits, presets[index, 1]);
-                    scale.SelectedIndex = Array.IndexOf(factors, presets[index, 2]);
-                    style.SelectedIndex = presets[index, 3];
-                    dither.SelectedIndex = 0;
-                }
-                finally { applyingPreset = false; }
-                update();
-            };
-            scale.SelectedIndexChanged += delegate { manualUpdate(); };
-            size.ValueChanged += delegate { manualUpdate(); };
-            palette.SelectedIndexChanged += delegate { manualUpdate(); };
-            bool changingDither = false;
-            style.SelectedIndexChanged += delegate {
-                changingDither = true;
-                try
-                {
-                    int selectedDither = dither.SelectedIndex;
-                    dither.Items[1] = (style.SelectedIndex == 3 || style.SelectedIndex == 4 || style.SelectedIndex == 5) ? "Bayer 4x4" : "Floyd-Steinberg";
-                    dither.SelectedIndex = Math.Max(0, selectedDither);
-                }
-                finally { changingDither = false; }
-                manualUpdate();
-            };
-            dither.SelectedIndexChanged += delegate { if (!changingDither) manualUpdate(); };
-            angle.ValueChanged += delegate { update(); };
-            algorithm.SelectedIndexChanged += delegate { update(); };
-            bool accepted;
-            try { update(); accepted = form.ShowDialog() == DialogResult.OK; }
-            finally {
-                if (before.Image != null) { before.Image.Dispose(); before.Image = null; }
-                if (after.Image != null) { after.Image.Dispose(); after.Image = null; }
+        }
+
+        void WireEvents()
+        {
+            previousMode = mode.SelectedIndex;
+            previousScale = scale.SelectedIndex;
+            mode.SelectedIndexChanged += delegate { OnModeChanged(); };
+            preset.SelectedIndexChanged += delegate { OnPresetChanged(); };
+            scale.SelectedIndexChanged += delegate { ManualUpdate(); };
+            size.ValueChanged += delegate { ManualUpdate(); };
+            palette.SelectedIndexChanged += delegate { ManualUpdate(); };
+            style.SelectedIndexChanged += delegate { OnStyleChanged(); };
+            dither.SelectedIndexChanged += delegate { if (!changingDither) ManualUpdate(); };
+            angle.ValueChanged += delegate { UpdatePreview(); };
+            algorithm.SelectedIndexChanged += delegate { UpdatePreview(); };
+        }
+
+        void UpdateEnabledStates(bool convert, bool rotate)
+        {
+            angle.Enabled = lblAngle.Enabled = algorithm.Enabled = lblAlgorithm.Enabled = rotate;
+            preset.Enabled = lblPreset.Enabled = convert;
+            size.Enabled = lblSize.Enabled = convert;
+            style.Enabled = lblStyle.Enabled = convert;
+            palette.Enabled = lblPalette.Enabled = convert;
+            dither.Enabled = lblDither.Enabled = convert && ColorLimits[palette.SelectedIndex] > 0;
+        }
+
+        void UpdatePreview()
+        {
+            if (applyingPreset) return;
+            bool convert = mode.SelectedIndex == 0;
+            bool rotate = mode.SelectedIndex == 2;
+            UpdateEnabledStates(convert, rotate);
+            if (source == null) return;
+            Image old = after.Image;
+            after.Image = null;
+            if (old != null) old.Dispose();
+            try { RenderPreview(convert, rotate); }
+            catch (Exception ex) { lblAfter.Text = "Preview unavailable"; info.Text = ex.Message; ok.Enabled = false; }
+        }
+
+        void RenderPreview(bool convert, bool rotate)
+        {
+            int w, h;
+            int factor = Factors[scale.SelectedIndex];
+            if (rotate)
+            {
+                Size rotatedSize = PixelArtRotationDimensions(source.Width, source.Height, (int)angle.Value, algorithm.SelectedIndex == 0, factor);
+                w = rotatedSize.Width; h = rotatedSize.Height;
+            }
+            else PixelArtDimensions(source, convert, (int)size.Value, factor, out w, out h);
+            using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
+                style.SelectedIndex, ColorLimits[palette.SelectedIndex], dither.SelectedIndex == 1))
+            {
+                after.Image = PreviewOf(grid, rotate);
+            }
+            lblAfter.Text = "Pixel Art preview - " + w + " x " + h + " px";
+            info.Text = PixelArtInfoText(convert, rotate, style.SelectedIndex);
+            if (convert)
+            {
+                int nativeW, nativeH;
+                PixelArtBaseSize(source, true, (int)size.Value, out nativeW, out nativeH);
+                info.Text = "Native: " + nativeW + " x " + nativeH + " px. " + info.Text;
+            }
+            ok.Enabled = true;
+        }
+
+        Image PreviewOf(Bitmap grid, bool rotate)
+        {
+            if (!rotate) return PixelArtPreview(grid, 264, 148, true);
+            using (Bitmap rotated = PixelArtRotate(grid, (int)angle.Value, algorithm.SelectedIndex == 0))
+                return PixelArtPreview(rotated, 264, 148, true);
+        }
+
+        // Rotation starts at native size; restore the previous resize scale on exit.
+        void OnModeChanged()
+        {
+            int nextMode = mode.SelectedIndex;
+            if (nextMode != 0) preset.SelectedIndex = 0;
+            if (nextMode == 2 && previousMode != 2)
+            {
+                previousScale = scale.SelectedIndex;
+                previousMode = nextMode;
+                if (scale.SelectedIndex != 0) scale.SelectedIndex = 0;
+                else UpdatePreview();
+            }
+            else if (previousMode == 2 && nextMode != 2)
+            {
+                previousMode = nextMode;
+                if (scale.SelectedIndex != previousScale) scale.SelectedIndex = previousScale;
+                else UpdatePreview();
+            }
+            else { previousMode = nextMode; UpdatePreview(); }
+        }
+
+        void ManualUpdate()
+        {
+            if (applyingPreset) return;
+            if (preset.SelectedIndex > 0) preset.SelectedIndex = 0;
+            UpdatePreview();
+        }
+
+        void OnPresetChanged()
+        {
+            int index = preset.SelectedIndex - 1;
+            if (index < 0 || mode.SelectedIndex != 0) return;
+            applyingPreset = true;
+            try
+            {
+                size.Value = Presets[index, 0];
+                palette.SelectedIndex = Array.IndexOf(ColorLimits, Presets[index, 1]);
+                scale.SelectedIndex = Array.IndexOf(Factors, Presets[index, 2]);
+                style.SelectedIndex = Presets[index, 3];
+                dither.SelectedIndex = 0;
+            }
+            finally { applyingPreset = false; }
+            UpdatePreview();
+        }
+
+        void OnStyleChanged()
+        {
+            changingDither = true;
+            try
+            {
+                int selectedDither = dither.SelectedIndex;
+                dither.Items[1] = (style.SelectedIndex == 3 || style.SelectedIndex == 4 || style.SelectedIndex == 5) ? "Bayer 4x4" : "Floyd-Steinberg";
+                dither.SelectedIndex = Math.Max(0, selectedDither);
+            }
+            finally { changingDither = false; }
+            ManualUpdate();
+        }
+
+        public PixelArtOptions GetOptions()
+        {
+            PixelArtOptions o = new PixelArtOptions();
+            o.ConvertMode = mode.SelectedIndex == 0;
+            o.RotateMode = mode.SelectedIndex == 2;
+            o.Angle = (int)angle.Value;
+            o.RotSprite = algorithm.SelectedIndex == 0;
+            o.Longest = (int)size.Value;
+            o.Style = style.SelectedIndex;
+            o.Factor = Factors[scale.SelectedIndex];
+            o.MaxColors = o.ConvertMode ? ColorLimits[palette.SelectedIndex] : 0;
+            o.Dither = o.MaxColors > 0 && dither.SelectedIndex == 1;
+            return o;
+        }
+
+        static void DisposeImage(PictureBox box)
+        {
+            if (box == null || box.Image == null) return;
+            box.Image.Dispose();
+            box.Image = null;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                DisposeImage(before);
+                DisposeImage(after);
                 if (source != null) source.Dispose();
             }
-            if (!accepted) return;
-            bool convertMode = mode.SelectedIndex == 0;
-            bool rotateMode = mode.SelectedIndex == 2;
-            int rotationAngle = (int)angle.Value;
-            bool useRotSprite = algorithm.SelectedIndex == 0;
-            int longest = (int)size.Value;
-            int conversionStyle = style.SelectedIndex;
-            int factor = factors[scale.SelectedIndex];
-            int maxColors = convertMode ? colorLimits[palette.SelectedIndex] : 0;
-            bool useDither = maxColors > 0 && dither.SelectedIndex == 1;
-            form.Hide();
-            int count = 0;
-            List<string> errors = new List<string>();
-            foreach (string arq in arquivos)
-            {
-                try {
-                    using (Image img = CarregarImagem(arq))
-                    {
-                        int w, h;
-                        if (rotateMode)
-                            PixelArtRotationDimensions(img.Width, img.Height, rotationAngle, useRotSprite, factor, out w, out h);
-                        else
-                            PixelArtDimensions(img, convertMode, longest, factor, out w, out h);
-                        using (Bitmap grid = PixelArtBuildGrid(img, convertMode, longest, conversionStyle, maxColors, useDither))
-                        {
-                            using (Bitmap rotated = rotateMode ? PixelArtRotate(grid, rotationAngle, useRotSprite) : null)
-                            using (Bitmap result = PixelArtExactScale(rotated ?? grid, w, h))
-                            {
-                                string operation = rotateMode
-                                    ? (useRotSprite ? "_RotSprite_" : "_RotateNN_") + rotationAngle + "deg_"
-                                    : "_PixelArt_";
-                                string stem = Path.Combine(Path.GetDirectoryName(arq), Path.GetFileNameWithoutExtension(arq) + operation + w + "x" + h);
-                                string dest = stem + ".png";
-                                int n = 2;
-                                while (File.Exists(dest)) dest = stem + "_" + (n++) + ".png";
-                                // CreateNew prevents overwriting even if another process creates this name.
-                                bool created = false;
-                                try {
-                                    using (FileStream output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                                    { created = true; result.Save(output, ImageFormat.Png); }
-                                } catch { if (created) TentarExcluirArquivo(dest); throw; }
-                            }
-                        }
-                        count++;
-                    }
-                } catch (Exception ex) { errors.Add(Path.GetFileName(arq) + ": " + ex.Message); }
-            }
-            string message = count + " Pixel Art PNG file(s) created. Originals kept.";
-            if (errors.Count > 0) message += "\n\nErrors (" + errors.Count + "):\n" + string.Join("\n", errors.GetRange(0, Math.Min(5, errors.Count)).ToArray());
-            MessageBox.Show(message, "SAKI | Pixel Art", MessageBoxButtons.OK, errors.Count == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+            base.Dispose(disposing);
         }
     }
 
@@ -951,17 +1086,10 @@ class Program
         int sw = img.Width, sh = img.Height;
         if ((long)sw * sh > 40000000L || sw > 32768 || sh > 32768)
             throw new InvalidOperationException("Crisp conversion: source exceeds 40 megapixels or 32768 px per side. Resize the source first, or use Classic.");
-        // 1:1 conversion to straight ARGB; no spatial filtering of the source.
-        using (Bitmap source = new Bitmap(sw, sh, PixelFormat.Format32bppArgb))
+        using (Bitmap source = PixelArtToStraightArgb(img))
         {
-            using (Graphics g = Graphics.FromImage(source))
-            {
-                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-                g.DrawImageUnscaled(img, 0, 0);
-            }
             int sx = Math.Min(8, Math.Max(1, (int)Math.Ceiling((double)sw / w)));
             int sy = Math.Min(8, Math.Max(1, (int)Math.Ceiling((double)sh / h)));
-            int samples = sx * sy;
             int[][] rows = new int[sy][];
             for (int j = 0; j < sy; j++) rows[j] = new int[sw];
             int[] xs = new int[w * sx];
@@ -969,8 +1097,7 @@ class Program
                 for (int k = 0; k < sx; k++)
                     xs[x * sx + k] = Math.Min(sw - 1, (int)(((long)(2 * (x * sx + k) + 1) * sw) / (2L * w * sx)));
             int[] output = new int[checked(w * h)];
-            int[] counts = new int[samples], rs = new int[samples], gs = new int[samples], bs = new int[samples];
-            int[] sampleColors = new int[samples], sampleClusters = new int[samples];
+            PixelArtCellSamples cell = new PixelArtCellSamples(sx * sy);
             BitmapData data = source.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
@@ -983,62 +1110,117 @@ class Program
                     }
                     for (int x = 0; x < w; x++)
                     {
-                        int visible = 0, clusters = 0;
+                        cell.Reset();
                         for (int j = 0; j < sy; j++)
-                        for (int k = 0; k < sx; k++)
-                        {
-                            int p = rows[j][xs[x * sx + k]];
-                            if (((uint)p >> 24) < 128) continue;
-                            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-                            int best = -1, nearest = 32 * 32 * 10 + 1;
-                            for (int c = 0; c < clusters; c++)
-                            {
-                                int dr = r - rs[c] / counts[c], dg = g - gs[c] / counts[c], db = b - bs[c] / counts[c];
-                                int dist = 3 * dr * dr + 6 * dg * dg + db * db;
-                                if (dist < nearest) { nearest = dist; best = c; }
-                            }
-                            if (best < 0)
-                            {
-                                best = clusters++;
-                                counts[best] = rs[best] = gs[best] = bs[best] = 0;
-                            }
-                            counts[best]++; rs[best] += r; gs[best] += g; bs[best] += b;
-                            sampleColors[visible] = p; sampleClusters[visible] = best; visible++;
-                        }
-                        if (visible * 2 < samples || visible == 0) continue;
-                        int chosen = 0;
-                        for (int c = 1; c < clusters; c++)
-                            if (counts[c] > counts[chosen]) chosen = c;
-                        if (preserveInk)
-                        {
-                            int dominantLuma = PixelArtClusterLuma(rs[chosen], gs[chosen], bs[chosen], counts[chosen]);
-                            int ink = -1, inkLuma = 256;
-                            for (int c = 0; c < clusters; c++)
-                            {
-                                int luma = PixelArtClusterLuma(rs[c], gs[c], bs[c], counts[c]);
-                                // Keep a sufficiently supported dark line against a contrasting region.
-                                // Requiring 22% coverage reduces isolated dark speckles.
-                                if (counts[c] * 100 >= visible * 22 && luma <= 100 && dominantLuma - luma >= 55 && luma < inkLuma)
-                                { ink = c; inkLuma = luma; }
-                            }
-                            if (ink >= 0) chosen = ink;
-                        }
-                        int cr = rs[chosen] / counts[chosen], cg = gs[chosen] / counts[chosen], cb = bs[chosen] / counts[chosen];
-                        int bestPixel = 0, bestDistance = int.MaxValue;
-                        for (int i = 0; i < visible; i++)
-                        {
-                            if (sampleClusters[i] != chosen) continue;
-                            int p = sampleColors[i];
-                            int dr = ((p >> 16) & 255) - cr, dg = ((p >> 8) & 255) - cg, db = (p & 255) - cb;
-                            int dist = 3 * dr * dr + 6 * dg * dg + db * db;
-                            if (dist < bestDistance) { bestDistance = dist; bestPixel = p; }
-                        }
-                        output[y * w + x] = bestPixel | unchecked((int)0xFF000000);
+                            for (int k = 0; k < sx; k++)
+                                cell.Add(rows[j][xs[x * sx + k]]);
+                        int pixel;
+                        if (cell.TryChoose(preserveInk, out pixel)) output[y * w + x] = pixel;
                     }
                 }
             }
             finally { source.UnlockBits(data); }
             return PixelArtWriteArgb(output, w, h);
+        }
+    }
+
+    // 1:1 conversion to straight ARGB; no spatial filtering of the source.
+    static Bitmap PixelArtToStraightArgb(Image img)
+    {
+        Bitmap source = new Bitmap(img.Width, img.Height, PixelFormat.Format32bppArgb);
+        try
+        {
+            using (Graphics g = Graphics.FromImage(source))
+            {
+                g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(img, 0, 0);
+            }
+            return source;
+        }
+        catch { source.Dispose(); throw; }
+    }
+
+    sealed class PixelArtCellSamples
+    {
+        readonly int total;
+        readonly int[] counts, rs, gs, bs, colors, clusterOf;
+        int visible, clusters;
+
+        public PixelArtCellSamples(int total)
+        {
+            this.total = total;
+            counts = new int[total]; rs = new int[total]; gs = new int[total]; bs = new int[total];
+            colors = new int[total]; clusterOf = new int[total];
+        }
+
+        public void Reset() { visible = 0; clusters = 0; }
+
+        public void Add(int p)
+        {
+            if (((uint)p >> 24) < 128) return;
+            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+            int best = -1, nearest = 32 * 32 * 10 + 1;
+            for (int c = 0; c < clusters; c++)
+            {
+                int dr = r - rs[c] / counts[c], dg = g - gs[c] / counts[c], db = b - bs[c] / counts[c];
+                int dist = 3 * dr * dr + 6 * dg * dg + db * db;
+                if (dist < nearest) { nearest = dist; best = c; }
+            }
+            if (best < 0)
+            {
+                best = clusters++;
+                counts[best] = rs[best] = gs[best] = bs[best] = 0;
+            }
+            counts[best]++; rs[best] += r; gs[best] += g; bs[best] += b;
+            colors[visible] = p; clusterOf[visible] = best; visible++;
+        }
+
+        public bool TryChoose(bool preserveInk, out int pixel)
+        {
+            pixel = 0;
+            if (visible * 2 < total || visible == 0) return false;
+            int chosen = DominantCluster();
+            if (preserveInk) chosen = DarkInkCluster(chosen);
+            pixel = ClosestSample(chosen) | unchecked((int)0xFF000000);
+            return true;
+        }
+
+        int DominantCluster()
+        {
+            int chosen = 0;
+            for (int c = 1; c < clusters; c++)
+                if (counts[c] > counts[chosen]) chosen = c;
+            return chosen;
+        }
+
+        int DarkInkCluster(int dominant)
+        {
+            int dominantLuma = PixelArtClusterLuma(rs[dominant], gs[dominant], bs[dominant], counts[dominant]);
+            int ink = -1, inkLuma = 256;
+            for (int c = 0; c < clusters; c++)
+            {
+                int luma = PixelArtClusterLuma(rs[c], gs[c], bs[c], counts[c]);
+                // Keep a sufficiently supported dark line against a contrasting region.
+                // Requiring 22% coverage reduces isolated dark speckles.
+                if (counts[c] * 100 >= visible * 22 && luma <= 100 && dominantLuma - luma >= 55 && luma < inkLuma)
+                { ink = c; inkLuma = luma; }
+            }
+            return ink >= 0 ? ink : dominant;
+        }
+
+        int ClosestSample(int chosen)
+        {
+            int cr = rs[chosen] / counts[chosen], cg = gs[chosen] / counts[chosen], cb = bs[chosen] / counts[chosen];
+            int bestPixel = 0, bestDistance = int.MaxValue;
+            for (int i = 0; i < visible; i++)
+            {
+                if (clusterOf[i] != chosen) continue;
+                int p = colors[i];
+                int dr = ((p >> 16) & 255) - cr, dg = ((p >> 8) & 255) - cg, db = (p & 255) - cb;
+                int dist = 3 * dr * dr + 6 * dg * dg + db * db;
+                if (dist < bestDistance) { bestDistance = dist; bestPixel = p; }
+            }
+            return bestPixel;
         }
     }
 
@@ -1125,7 +1307,6 @@ class Program
     static int[] PixelArtRepairGaps(int[] pixels, int[] reference, int w, int h, int gap)
     {
         int[] output = (int[])pixels.Clone();
-        int[] dx = { 1, 0, 1, 1 }, dy = { 0, 1, 1, -1 };
         const int similar = 3240;
         for (int y = 4; y < h - 4; y++)
         for (int x = 4; x < w - 4; x++)
@@ -1133,10 +1314,10 @@ class Program
             int i = y * w + x, c = pixels[i], source = reference[i];
             if (((uint)c >> 24) < 128 || ((uint)source >> 24) < 128) continue;
             int current = PixelArtGeometryDistance(source, c), best = 0;
-            for (int k = 0; k < dx.Length; k++)
+            foreach (Point axis in PixelArtAxes)
             {
-                int step = dx[k] + dy[k] * w;
-                bool diagonal = dx[k] != 0 && dy[k] != 0;
+                int step = axis.X + axis.Y * w;
+                bool diagonal = axis.X != 0 && axis.Y != 0;
                 for (int t = 1; t <= gap; t++)
                 {
                     int li = i - t * step, ri = i + (gap + 1 - t) * step;
@@ -1211,6 +1392,7 @@ class Program
     static int[] PixelArtRegularizeOrtho(int[] pixels, int[] reference, int w, int h, int passes)
     {
         int[] work = (int[])pixels.Clone();
+        Size grid = new Size(w, h);
         const int similar = 3600;
         const int contrastMin = 3600;
         for (int pass = 0; pass < passes; pass++)
@@ -1228,8 +1410,8 @@ class Program
                 int l = work[i - 1], r = work[i + 1];
                 if (((uint)l >> 24) >= 128 && ((uint)r >> 24) >= 128 && PixelArtGeometryDistance(l, r) <= similar)
                 {
-                    int runL = PixelArtAxisRunLength(work, w, h, x, y, -1, 0, l, similar, 3);
-                    int runR = PixelArtAxisRunLength(work, w, h, x, y, 1, 0, r, similar, 3);
+                    int runL = PixelArtAxisRunLength(work, grid, new Point(x, y), new Point(-1, 0), l, similar);
+                    int runR = PixelArtAxisRunLength(work, grid, new Point(x, y), new Point(1, 0), r, similar);
                     int contrast = Math.Min(PixelArtGeometryDistance(c, l), PixelArtGeometryDistance(c, r));
                     int upper = work[i - w], lower = work[i + w];
                     int support = 0;
@@ -1251,8 +1433,8 @@ class Program
                 int u = work[i - w], d = work[i + w];
                 if (((uint)u >> 24) >= 128 && ((uint)d >> 24) >= 128 && PixelArtGeometryDistance(u, d) <= similar)
                 {
-                    int runU = PixelArtAxisRunLength(work, w, h, x, y, 0, -1, u, similar, 3);
-                    int runD = PixelArtAxisRunLength(work, w, h, x, y, 0, 1, d, similar, 3);
+                    int runU = PixelArtAxisRunLength(work, grid, new Point(x, y), new Point(0, -1), u, similar);
+                    int runD = PixelArtAxisRunLength(work, grid, new Point(x, y), new Point(0, 1), d, similar);
                     int contrast = Math.Min(PixelArtGeometryDistance(c, u), PixelArtGeometryDistance(c, d));
                     int left = work[i - 1], right = work[i + 1];
                     int support = 0;
@@ -1278,14 +1460,14 @@ class Program
         return work;
     }
 
-    static int PixelArtAxisRunLength(int[] pixels, int w, int h, int x, int y, int dx, int dy, int color, int similar, int maxLen)
+    static int PixelArtAxisRunLength(int[] pixels, Size grid, Point origin, Point direction, int color, int similar)
     {
         int length = 0;
-        for (int step = 1; step <= maxLen; step++)
+        for (int step = 1; step <= AxisRunLimit; step++)
         {
-            int nx = x + dx * step, ny = y + dy * step;
-            if (nx < 0 || nx >= w || ny < 0 || ny >= h) break;
-            int p = pixels[ny * w + nx];
+            int nx = origin.X + direction.X * step, ny = origin.Y + direction.Y * step;
+            if (nx < 0 || nx >= grid.Width || ny < 0 || ny >= grid.Height) break;
+            int p = pixels[ny * grid.Width + nx];
             if (((uint)p >> 24) < 128 || PixelArtGeometryDistance(p, color) > similar) break;
             length++;
         }
@@ -1309,13 +1491,7 @@ class Program
     static int[] PixelArtSuppressDarkRidges(int[] pixels, int w, int h, int radius)
     {
         int[] output = (int[])pixels.Clone();
-        int[] luma = new int[pixels.Length];
-        for (int i = 0; i < pixels.Length; i++)
-        {
-            int p = pixels[i];
-            luma[i] = (299 * ((p >> 16) & 255) + 587 * ((p >> 8) & 255) + 114 * (p & 255)) / 1000;
-        }
-        int[] dx = { 1, 0, 1, 1 }, dy = { 0, 1, 1, -1 };
+        int[] luma = Array.ConvertAll<int, int>(pixels, delegate(int pixel) { return PixelArtGeometryLuma(pixel) / 1000; });
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
@@ -1323,10 +1499,10 @@ class Program
             if (((uint)pixels[i] >> 24) < 128 || luma[i] >= 150) continue;
             int best = 0;
             for (int r = 1; r <= radius; r++)
-            for (int k = 0; k < dx.Length; k++)
+            foreach (Point axis in PixelArtAxes)
             {
-                int ax = x + r * dx[k], ay = y + r * dy[k];
-                int bx = x - r * dx[k], by = y - r * dy[k];
+                int ax = x + r * axis.X, ay = y + r * axis.Y;
+                int bx = x - r * axis.X, by = y - r * axis.Y;
                 if (ax < 0 || ax >= w || ay < 0 || ay >= h ||
                     bx < 0 || bx >= w || by < 0 || by >= h) continue;
                 int a = ay * w + ax, b = by * w + bx;
@@ -1415,41 +1591,43 @@ class Program
         } catch { bmp.Dispose(); throw; }
     }
 
-    // RotSprite-style rotation: Scale2x three times, then inverse nearest-neighbor
-    // sampling at native resolution. This is an independent exact-color variant;
-    // it does not implement Xenowhirl's optional subpixel offset search.
-    static void PixelArtRotationGeometry(int width, int height, int angle,
-        out int w, out int h, out double cos, out double sin)
+    struct PixelArtRotation
     {
+        public int Width, Height;
+        public double Cos, Sin;
+    }
+
+    static PixelArtRotation PixelArtRotationGeometry(int width, int height, int angle)
+    {
+        PixelArtRotation r = new PixelArtRotation();
         int normalized = ((angle % 360) + 360) % 360;
         // Exact values avoid accidental extra rows/columns for right angles.
         switch (normalized)
         {
-            case 0: cos = 1; sin = 0; break;
-            case 90: cos = 0; sin = 1; break;
-            case 180: cos = -1; sin = 0; break;
-            case 270: cos = 0; sin = -1; break;
+            case 0: r.Cos = 1; r.Sin = 0; break;
+            case 90: r.Cos = 0; r.Sin = 1; break;
+            case 180: r.Cos = -1; r.Sin = 0; break;
+            case 270: r.Cos = 0; r.Sin = -1; break;
             default:
                 double rad = normalized * Math.PI / 180.0;
-                cos = Math.Cos(rad); sin = Math.Sin(rad); break;
+                r.Cos = Math.Cos(rad); r.Sin = Math.Sin(rad); break;
         }
-        w = Math.Max(1, (int)Math.Ceiling(width * Math.Abs(cos) + height * Math.Abs(sin) - 1e-9));
-        h = Math.Max(1, (int)Math.Ceiling(width * Math.Abs(sin) + height * Math.Abs(cos) - 1e-9));
+        r.Width = Math.Max(1, (int)Math.Ceiling(width * Math.Abs(r.Cos) + height * Math.Abs(r.Sin) - 1e-9));
+        r.Height = Math.Max(1, (int)Math.Ceiling(width * Math.Abs(r.Sin) + height * Math.Abs(r.Cos) - 1e-9));
+        return r;
     }
 
-    static void PixelArtRotationDimensions(int width, int height, int angle,
-        bool rotSprite, int factor, out int w, out int h)
+    static Size PixelArtRotationDimensions(int width, int height, int angle, bool rotSprite, int factor)
     {
-        double cos, sin;
-        PixelArtRotationGeometry(width, height, angle, out w, out h, out cos, out sin);
+        PixelArtRotation rotation = PixelArtRotationGeometry(width, height, angle);
         // Three Scale2x passes require 64 times the native pixel count.
         // Cap the largest working array at 64 MiB; no silent quality fallback.
         if (rotSprite && angle % 90 != 0 && (long)width * height > 262144L)
             throw new InvalidOperationException("RotSprite: maximum 262,144 source pixels for non-right-angle rotation. Use a smaller sprite or Nearest Neighbor.");
-        long finalW = (long)w * factor, finalH = (long)h * factor;
+        long finalW = (long)rotation.Width * factor, finalH = (long)rotation.Height * factor;
         if (finalW > 16384 || finalH > 16384 || finalW * finalH > 40000000L)
             throw new InvalidOperationException("Output too large. Choose a smaller scale (max. 40 megapixels).");
-        w = (int)finalW; h = (int)finalH;
+        return new Size((int)finalW, (int)finalH);
     }
 
     static int[] PixelArtReadArgb(Bitmap bitmap)
@@ -1507,17 +1685,17 @@ class Program
         return output;
     }
 
+    // RotSprite-style: three Scale2x passes, then inverse nearest-neighbor sampling at native resolution.
     static Bitmap PixelArtRotate(Bitmap source, int angle, bool rotSprite)
     {
-        int w, h;
-        PixelArtRotationDimensions(source.Width, source.Height, angle, rotSprite, 1, out w, out h);
-        double cos, sin;
-        PixelArtRotationGeometry(source.Width, source.Height, angle, out w, out h, out cos, out sin);
+        Size target = PixelArtRotationDimensions(source.Width, source.Height, angle, rotSprite, 1);
+        int w = target.Width, h = target.Height;
+        PixelArtRotation rotation = PixelArtRotationGeometry(source.Width, source.Height, angle);
+        double cos = rotation.Cos, sin = rotation.Sin;
         int sw = source.Width, sh = source.Height;
-        int[] pixels = PixelArtReadArgb(source);
         // RGB under zero alpha is irrelevant for edge matching; keep partial alpha intact.
-        for (int i = 0; i < pixels.Length; i++)
-            if ((pixels[i] & unchecked((int)0xFF000000)) == 0) pixels[i] = 0;
+        int[] pixels = Array.ConvertAll<int, int>(PixelArtReadArgb(source),
+            delegate(int pixel) { return (pixel & unchecked((int)0xFF000000)) == 0 ? 0 : pixel; });
         int magnification = 1;
         if (rotSprite && angle % 90 != 0)
         {
@@ -1662,14 +1840,38 @@ class Program
     static double PixelArtClamp(double v) { return Math.Max(0.0, Math.Min(255.0, v)); }
 
     // Floyd-Steinberg error diffusion, on the small pixel grid BEFORE enlargement.
-    // Do not propagate error to fully transparent pixels.
-    static void PixelArtDiffuse(Color[] pixels, int width, int height, int x, int y,
-        double[] er, double[] eg, double[] eb, double r, double g, double b, double weight)
+    sealed class PixelArtErrorBuffer
     {
-        if (x < 0 || x >= width || y < 0 || y >= height) return;
-        int i = y * width + x;
-        if (pixels[i].A == 0) return;
-        er[i] += r * weight; eg[i] += g * weight; eb[i] += b * weight;
+        readonly Color[] pixels;
+        readonly int width, height;
+        public readonly double[] Red, Green, Blue;
+
+        public PixelArtErrorBuffer(Color[] pixels, int width, int height)
+        {
+            this.pixels = pixels;
+            this.width = width;
+            this.height = height;
+            Red = new double[pixels.Length];
+            Green = new double[pixels.Length];
+            Blue = new double[pixels.Length];
+        }
+
+        public void Distribute(int x, int y, double dr, double dg, double db)
+        {
+            Add(x + 1, y, dr, dg, db, 7.0 / 16.0);
+            Add(x - 1, y + 1, dr, dg, db, 3.0 / 16.0);
+            Add(x, y + 1, dr, dg, db, 5.0 / 16.0);
+            Add(x + 1, y + 1, dr, dg, db, 1.0 / 16.0);
+        }
+
+        // Error is never propagated to fully transparent pixels.
+        void Add(int x, int y, double dr, double dg, double db, double weight)
+        {
+            if (x < 0 || x >= width || y < 0 || y >= height) return;
+            int i = y * width + x;
+            if (pixels[i].A == 0) return;
+            Red[i] += dr * weight; Green[i] += dg * weight; Blue[i] += db * weight;
+        }
     }
 
     static void PixelArtReducePalette(Bitmap grid, int limit, bool dither, bool crisp)
@@ -1690,9 +1892,7 @@ class Program
         }
         if (histogram.Count <= limit) return;
         List<Color> palette = PixelArtMakePalette(histogram, limit, crisp);
-        double[] er = dither ? new double[length] : null;
-        double[] eg = dither ? new double[length] : null;
-        double[] eb = dither ? new double[length] : null;
+        PixelArtErrorBuffer errors = dither ? new PixelArtErrorBuffer(pixels, width, height) : null;
         Dictionary<int, Color> cache = new Dictionary<int, Color>();
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
@@ -1704,13 +1904,10 @@ class Program
             Color q;
             if (dither)
             {
-                r = PixelArtClamp(r + er[i]); g = PixelArtClamp(g + eg[i]); b = PixelArtClamp(b + eb[i]);
+                r = PixelArtClamp(r + errors.Red[i]); g = PixelArtClamp(g + errors.Green[i]); b = PixelArtClamp(b + errors.Blue[i]);
                 q = PixelArtNearestColor(palette, r, g, b);
                 double dr = r - q.R, dg = g - q.G, db = b - q.B;
-                PixelArtDiffuse(pixels, width, height, x + 1, y, er, eg, eb, dr, dg, db, 7.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x - 1, y + 1, er, eg, eb, dr, dg, db, 3.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x, y + 1, er, eg, eb, dr, dg, db, 5.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x + 1, y + 1, er, eg, eb, dr, dg, db, 1.0 / 16.0);
+                errors.Distribute(x, y, dr, dg, db);
             }
             else
             {
@@ -1804,8 +2001,7 @@ class Program
         }
         if (histogram.Count <= limit) return;
         List<Color> palette = PixelArtMakePalette(histogram, limit, false);
-        ScenicLab[] centers = new ScenicLab[palette.Count];
-        for (int k = 0; k < centers.Length; k++) centers[k] = ScenicToLab(palette[k].ToArgb());
+        ScenicLab[] centers = palette.ConvertAll<ScenicLab>(delegate(Color swatch) { return ScenicToLab(swatch.ToArgb()); }).ToArray();
         Dictionary<int, ScenicLab> labs = new Dictionary<int, ScenicLab>();
         int[] original = dither ? (int[])pixels.Clone() : pixels;
         for (int y = 0; y < h; y++)
@@ -2028,35 +2224,31 @@ class Program
             string baseName = txtBase.Text.Trim();
             if (string.IsNullOrEmpty(baseName)) baseName = "Imagem";
 
-            List<string> tempPaths = new List<string>();
-            List<string> finalPaths = new List<string>();
+            List<KeyValuePair<string, string>> moves = new List<KeyValuePair<string, string>>();
             int num = 1;
 
             foreach (string arq in arquivos)
             {
                 string dir = Path.GetDirectoryName(arq);
                 string ext = Path.GetExtension(arq);
-                
+
                 string tempPath = Path.Combine(dir, Guid.NewGuid().ToString() + ext);
-                File.Move(arq, tempPath); 
-                
-                string finalName = string.Format("{0} {1:D2}{2}", baseName, num, ext); 
-                string finalPath = Path.Combine(dir, finalName);
-                
-                tempPaths.Add(tempPath);
-                finalPaths.Add(finalPath);
+                File.Move(arq, tempPath);
+
+                string finalName = string.Format("{0} {1:D2}{2}", baseName, num, ext);
+                moves.Add(new KeyValuePair<string, string>(tempPath, Path.Combine(dir, finalName)));
                 num++;
             }
 
             int processados = 0;
-            for (int i = 0; i < tempPaths.Count; i++)
+            foreach (KeyValuePair<string, string> move in moves)
             {
-                string target = finalPaths[i];
-                while (File.Exists(target)) 
+                string target = move.Value;
+                while (File.Exists(target))
                 {
                     target = target.Replace(Path.GetExtension(target), "_copia" + Path.GetExtension(target));
                 }
-                File.Move(tempPaths[i], target);
+                File.Move(move.Key, target);
                 processados++;
             }
 
@@ -2071,14 +2263,7 @@ class Program
             TentarRemoverChave(string.Format(baseMenuPath, ext));
         }
 
-        try
-        {
-            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer"))
-            {
-                expKey.DeleteValue("MultipleInvokePromptMinimum", false);
-            }
-        }
-        catch (Exception ex) { LogIgnorado("MultipleInvokePromptMinimum", ex); }
+        DefinirPromptMultiplo(false);
 
         TentarRemoverChave(string.Format(baseMenuPath, "pdf"));
         TentarRemoverChave(registryUninstallPath);
