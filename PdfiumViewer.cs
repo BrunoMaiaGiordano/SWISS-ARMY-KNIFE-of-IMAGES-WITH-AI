@@ -5,9 +5,7 @@ using System.Drawing.Imaging;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
-// ======================= ENXERTO: PDF VIEW COM PDFIUM =======================
-// Requer pdfium.dll (Windows x64) na mesma pasta que SAKI-0.1.exe.
-// Nao precisa de NuGet, WebView2 nem assemblies gerenciados extras.
+// Visualizador de PDF sobre pdfium.dll (Windows x64), na mesma pasta do executavel do SAKI.
 internal static class PdfiumNative
 {
     private const string Dll = "pdfium.dll";
@@ -68,7 +66,7 @@ internal sealed class PdfViewerForm : Form
     private GCHandle dadosFixos;
     private IntPtr documento = IntPtr.Zero;
     private int totalPaginas;
-    private int pagina = 0;
+    private int pagina;
     private double zoom = 1.0;  // 1.0 = ajustar pagina a janela
     private bool bibliotecaAberta;
     private bool telaCheia;
@@ -154,38 +152,11 @@ internal sealed class PdfViewerForm : Form
             double pageH = PdfiumNative.FPDF_GetPageHeight(pag);
             if (pageW <= 0 || pageH <= 0) throw new InvalidDataException("Dimensoes invalidas da pagina.");
 
-            int larguraUtil = Math.Max(100, area.ClientSize.Width - 24);
-            int alturaUtil = Math.Max(100, area.ClientSize.Height - 24);
-            double ajuste = Math.Min(larguraUtil / pageW, alturaUtil / pageH);
-            double escala = ajuste * zoom;
-
-            // Limite de memoria para PDFs com paginas excepcionalmente grandes.
-            double pixels = pageW * pageH * escala * escala;
-            if (pixels > 20000000.0) escala *= Math.Sqrt(20000000.0 / pixels);
-            if (pageW * escala > 6000 || pageH * escala > 6000)
-                escala *= Math.Min(6000.0 / (pageW * escala), 6000.0 / (pageH * escala));
-
+            double escala = CalcularEscala(pageW, pageH);
             int w = Math.Max(1, (int)Math.Round(pageW * escala));
             int h = Math.Max(1, (int)Math.Round(pageH * escala));
             imagem = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-            Rectangle rect = new Rectangle(0, 0, w, h);
-            BitmapData data = imagem.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
-            try
-            {
-                if (data.Stride <= 0)
-                    throw new InvalidOperationException("Bitmap com stride incompativel.");
-
-                // 4 = FPDFBitmap_BGRA. Escreve diretamente na imagem WinForms.
-                IntPtr pdfBitmap = PdfiumNative.FPDFBitmap_CreateEx(w, h, 4, data.Scan0, data.Stride);
-                if (pdfBitmap == IntPtr.Zero) throw new OutOfMemoryException("Falha ao criar bitmap PDFium.");
-                try
-                {
-                    PdfiumNative.FPDFBitmap_FillRect(pdfBitmap, 0, 0, w, h, 0xFFFFFFFFu);
-                    PdfiumNative.FPDF_RenderPageBitmap(pdfBitmap, pag, 0, 0, w, h, 0, 1); // 1=anotacoes
-                }
-                finally { PdfiumNative.FPDFBitmap_Destroy(pdfBitmap); }
-            }
-            finally { imagem.UnlockBits(data); }
+            DesenharPagina(pag, imagem);
 
             Image anterior = tela.Image;
             tela.Image = imagem;
@@ -202,7 +173,6 @@ internal sealed class PdfViewerForm : Form
         catch (Exception ex)
         {
             MessageBox.Show(ex.Message, "PDF View", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            // Nao fechar antes do finally liberar o handle da pagina.
         }
         finally
         {
@@ -211,70 +181,90 @@ internal sealed class PdfViewerForm : Form
         }
     }
 
+    private double CalcularEscala(double pageW, double pageH)
+    {
+        int larguraUtil = Math.Max(100, area.ClientSize.Width - 24);
+        int alturaUtil = Math.Max(100, area.ClientSize.Height - 24);
+        double escala = Math.Min(larguraUtil / pageW, alturaUtil / pageH) * zoom;
+
+        // Limite de memoria para PDFs com paginas excepcionalmente grandes.
+        double pixels = pageW * pageH * escala * escala;
+        if (pixels > 20000000.0) escala *= Math.Sqrt(20000000.0 / pixels);
+        if (pageW * escala > 6000 || pageH * escala > 6000)
+            escala *= Math.Min(6000.0 / (pageW * escala), 6000.0 / (pageH * escala));
+        return escala;
+    }
+
+    private static void DesenharPagina(IntPtr pag, Bitmap imagem)
+    {
+        int w = imagem.Width, h = imagem.Height;
+        BitmapData data = imagem.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            if (data.Stride <= 0)
+                throw new InvalidOperationException("Bitmap com stride incompativel.");
+
+            // 4 = FPDFBitmap_BGRA. Escreve diretamente na imagem WinForms.
+            IntPtr pdfBitmap = PdfiumNative.FPDFBitmap_CreateEx(w, h, 4, data.Scan0, data.Stride);
+            if (pdfBitmap == IntPtr.Zero) throw new OutOfMemoryException("Falha ao criar bitmap PDFium.");
+            try
+            {
+                PdfiumNative.FPDFBitmap_FillRect(pdfBitmap, 0, 0, w, h, 0xFFFFFFFFu);
+                PdfiumNative.FPDF_RenderPageBitmap(pdfBitmap, pag, 0, 0, w, h, 0, 1); // 1=anotacoes
+            }
+            finally { PdfiumNative.FPDFBitmap_Destroy(pdfBitmap); }
+        }
+        finally { imagem.UnlockBits(data); }
+    }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == Keys.Right || keyData == Keys.Down || keyData == Keys.PageDown)
-        {
-            pagina = (pagina + 1) % totalPaginas;
-            RenderizarPagina();
-            return true;
-        }
-        if (keyData == Keys.Left || keyData == Keys.Up || keyData == Keys.PageUp)
-        {
-            pagina = (pagina - 1 + totalPaginas) % totalPaginas;
-            RenderizarPagina();
-            return true;
-        }
-        if (keyData == (Keys.Control | Keys.Add) || keyData == (Keys.Control | Keys.Oemplus))
-        {
-            zoom = Math.Min(4.0, zoom * 1.25);
-            RenderizarPagina();
-            return true;
-        }
-        if (keyData == (Keys.Control | Keys.Subtract) || keyData == (Keys.Control | Keys.OemMinus))
-        {
-            zoom = Math.Max(0.25, zoom / 1.25);
-            RenderizarPagina();
-            return true;
-        }
-        if (keyData == (Keys.Control | Keys.D0) || keyData == (Keys.Control | Keys.NumPad0))
-        {
-            zoom = 1.0;
-            RenderizarPagina();
-            return true;
-        }
+        if (keyData == Keys.Right || keyData == Keys.Down || keyData == Keys.PageDown) { MudarPagina(1); return true; }
+        if (keyData == Keys.Left || keyData == Keys.Up || keyData == Keys.PageUp) { MudarPagina(-1); return true; }
+        if (keyData == (Keys.Control | Keys.Add) || keyData == (Keys.Control | Keys.Oemplus)) { AjustarZoom(zoom * 1.25); return true; }
+        if (keyData == (Keys.Control | Keys.Subtract) || keyData == (Keys.Control | Keys.OemMinus)) { AjustarZoom(zoom / 1.25); return true; }
+        if (keyData == (Keys.Control | Keys.D0) || keyData == (Keys.Control | Keys.NumPad0)) { AjustarZoom(1.0); return true; }
         if (keyData == Keys.F)
         {
-            if (!telaCheia)
-            {
-                bordaOriginal = FormBorderStyle;
-                estadoOriginal = WindowState;
-                FormBorderStyle = FormBorderStyle.None;
-                WindowState = FormWindowState.Maximized;
-                telaCheia = true;
-            }
-            else
-            {
-                FormBorderStyle = bordaOriginal;
-                WindowState = estadoOriginal;
-                telaCheia = false;
-            }
+            if (telaCheia) SairTelaCheia(); else EntrarTelaCheia();
             RenderizarPagina();
             return true;
         }
         if (keyData == Keys.Escape)
         {
-            if (telaCheia)
-            {
-                FormBorderStyle = bordaOriginal;
-                WindowState = estadoOriginal;
-                telaCheia = false;
-                RenderizarPagina();
-            }
-            else Close();
+            if (!telaCheia) Close();
+            else { SairTelaCheia(); RenderizarPagina(); }
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    private void MudarPagina(int delta)
+    {
+        pagina = (pagina + delta + totalPaginas) % totalPaginas;
+        RenderizarPagina();
+    }
+
+    private void AjustarZoom(double novoZoom)
+    {
+        zoom = Math.Max(0.25, Math.Min(4.0, novoZoom));
+        RenderizarPagina();
+    }
+
+    private void EntrarTelaCheia()
+    {
+        bordaOriginal = FormBorderStyle;
+        estadoOriginal = WindowState;
+        FormBorderStyle = FormBorderStyle.None;
+        WindowState = FormWindowState.Maximized;
+        telaCheia = true;
+    }
+
+    private void SairTelaCheia()
+    {
+        FormBorderStyle = bordaOriginal;
+        WindowState = estadoOriginal;
+        telaCheia = false;
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
@@ -303,4 +293,3 @@ internal sealed class PdfViewerForm : Form
         }
     }
 }
-// ===================== FIM DO ENXERTO PDFIUM ================================
