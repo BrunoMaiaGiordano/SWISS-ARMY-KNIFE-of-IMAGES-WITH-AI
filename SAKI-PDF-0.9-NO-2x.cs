@@ -37,6 +37,11 @@ class Program
             return;
         }
 
+        ExecutarInstalador();
+    }
+
+    static void ExecutarInstalador()
+    {
         string exePath = Application.ExecutablePath;
 
         List<string> avisosInstalacao = new List<string>();
@@ -117,6 +122,11 @@ class Program
             if (artwork.Image != null) artwork.Image.Dispose();
             installForm.Dispose();
         }
+        FinalizarInstalacao(result, avisosInstalacao);
+    }
+
+    static void FinalizarInstalacao(DialogResult result, List<string> avisosInstalacao)
+    {
         if (result == DialogResult.Yes)
         {
             try
@@ -517,82 +527,87 @@ class Program
                 case 4: converterParaWebP = true; extAlvo = ".webp"; break;
             }
 
-            int convertidos = 0, backups = 0, ignorados = 0, falhas = 0;
-            List<string> avisos = new List<string>();
-            ExecutarComProgresso("SAKI | Convert", arquivos.Count, delegate(Action<int, string> report)
+            ExecutarConversao(arquivos, formatoAlvo, extAlvo, converterParaWebP);
+        }
+    }
+
+    static void ExecutarConversao(List<string> arquivos, ImageFormat formatoAlvo, string extAlvo, bool converterParaWebP)
+    {
+        int convertidos = 0, backups = 0, ignorados = 0, falhas = 0;
+        List<string> avisos = new List<string>();
+        ExecutarComProgresso("SAKI | Convert", arquivos.Count, delegate(Action<int, string> report)
+        {
+            int processados = 0;
+            foreach (string arquivo in arquivos)
             {
-                int processados = 0;
-                foreach (string arquivo in arquivos)
+                report(processados, "Processing: " + Path.GetFileName(arquivo));
+                string temporario = null;
+                try
                 {
-                    report(processados, "Processing: " + Path.GetFileName(arquivo));
-                    string temporario = null;
+                    string arq = Path.GetFullPath(arquivo);
+                    if (!File.Exists(arq)) throw new FileNotFoundException("Source file not found.", arq);
+                    if (string.Equals(Path.GetExtension(arq), extAlvo, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ignorados++;
+                        continue;
+                    }
+
+                    string pasta = Path.GetDirectoryName(arq);
+                    int largura, altura;
+                    using (FileStream origem = new FileStream(arq, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (Image img = LerImagemConversao(origem))
+                    {
+                        foreach (Guid dimensao in img.FrameDimensionsList)
+                            if (img.GetFrameCount(new FrameDimension(dimensao)) > 1)
+                                throw new NotSupportedException("Animated or multi-frame source: kept unchanged to avoid losing frames.");
+                        largura = img.Width;
+                        altura = img.Height;
+                        string candidato = Path.Combine(pasta, ".saki-" + Guid.NewGuid().ToString("N") + ".tmp");
+                        using (FileStream saida = new FileStream(candidato, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        {
+                            temporario = candidato;
+                            if (converterParaWebP) GravarWebPConversao(img, saida, 80f);
+                            else img.Save(saida, formatoAlvo);
+                            saida.Flush(true);
+                        }
+                    }
+
+                    ValidarImagemConversao(temporario, formatoAlvo, converterParaWebP, largura, altura);
+                    string pastaBackup = Path.Combine(pasta, "BACKUP");
+                    Directory.CreateDirectory(pastaBackup);
+                    string destino = MoverConversaoSemSobrescrever(temporario, Path.ChangeExtension(arq, extAlvo));
+                    temporario = null;
+                    convertidos++;
                     try
                     {
-                        string arq = Path.GetFullPath(arquivo);
-                        if (!File.Exists(arq)) throw new FileNotFoundException("Source file not found.", arq);
-                        if (string.Equals(Path.GetExtension(arq), extAlvo, StringComparison.OrdinalIgnoreCase))
-                        {
-                            ignorados++;
-                            continue;
-                        }
-
-                        string pasta = Path.GetDirectoryName(arq);
-                        int largura, altura;
-                        using (FileStream origem = new FileStream(arq, FileMode.Open, FileAccess.Read, FileShare.Read))
-                        using (Image img = LerImagemConversao(origem))
-                        {
-                            foreach (Guid dimensao in img.FrameDimensionsList)
-                                if (img.GetFrameCount(new FrameDimension(dimensao)) > 1)
-                                    throw new NotSupportedException("Animated or multi-frame source: kept unchanged to avoid losing frames.");
-                            largura = img.Width;
-                            altura = img.Height;
-                            string candidato = Path.Combine(pasta, ".saki-" + Guid.NewGuid().ToString("N") + ".tmp");
-                            using (FileStream saida = new FileStream(candidato, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                            {
-                                temporario = candidato;
-                                if (converterParaWebP) GravarWebPConversao(img, saida, 80f);
-                                else img.Save(saida, formatoAlvo);
-                                saida.Flush(true);
-                            }
-                        }
-
-                        ValidarImagemConversao(temporario, formatoAlvo, converterParaWebP, largura, altura);
-                        string pastaBackup = Path.Combine(pasta, "BACKUP");
-                        Directory.CreateDirectory(pastaBackup);
-                        string destino = MoverConversaoSemSobrescrever(temporario, Path.ChangeExtension(arq, extAlvo));
-                        temporario = null;
-                        convertidos++;
-                        try
-                        {
-                            MoverConversaoSemSobrescrever(arq, Path.Combine(pastaBackup, Path.GetFileName(arq)));
-                            backups++;
-                        }
-                        catch (Exception ex)
-                        {
-                            avisos.Add(arq + "\r\nConverted to: " + destino + "\r\nBackup move failed; source was not deleted: " + ex.Message);
-                        }
+                        MoverConversaoSemSobrescrever(arq, Path.Combine(pastaBackup, Path.GetFileName(arq)));
+                        backups++;
                     }
                     catch (Exception ex)
                     {
-                        falhas++;
-                        avisos.Add(arquivo + "\r\n" + ex.GetType().Name + ": " + ex.Message);
-                    }
-                    finally
-                    {
-                        if (temporario != null)
-                        {
-                            try { File.Delete(temporario); }
-                            catch (Exception ex) { avisos.Add(temporario + "\r\nTemporary file cleanup failed: " + ex.Message); }
-                        }
-                        report(++processados, "Processed: " + Path.GetFileName(arquivo));
+                        avisos.Add(arq + "\r\nConverted to: " + destino + "\r\nBackup move failed; source was not deleted: " + ex.Message);
                     }
                 }
-            });
+                catch (Exception ex)
+                {
+                    falhas++;
+                    avisos.Add(arquivo + "\r\n" + ex.GetType().Name + ": " + ex.Message);
+                }
+                finally
+                {
+                    if (temporario != null)
+                    {
+                        try { File.Delete(temporario); }
+                        catch (Exception ex) { avisos.Add(temporario + "\r\nTemporary file cleanup failed: " + ex.Message); }
+                    }
+                    report(++processados, "Processed: " + Path.GetFileName(arquivo));
+                }
+            }
+        });
 
-            string resumo = "Converted: " + convertidos + "\r\nOriginals moved to BACKUP: " + backups +
-                "\r\nSkipped (already target extension): " + ignorados + "\r\nFailed: " + falhas;
-            MostrarRelatorioLote("SAKI | Convert", resumo, avisos);
-        }
+        string resumo = "Converted: " + convertidos + "\r\nOriginals moved to BACKUP: " + backups +
+            "\r\nSkipped (already target extension): " + ignorados + "\r\nFailed: " + falhas;
+        MostrarRelatorioLote("SAKI | Convert", resumo, avisos);
     }
 
     internal static string MoverConversaoSemSobrescrever(string origem, string destino)
@@ -865,90 +880,103 @@ class Program
             if (double.TryParse(txtValor.Text.Replace(',', '.'), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out valor) && valor > 0 && !double.IsInfinity(valor))
             {
                 int modo = comboModo.SelectedIndex;
-                int processados = 0;
-                int backups = 0;
-                List<string> falhas = new List<string>();
-
-                foreach (string arq in arquivos)
-                {
-                    string temporario = null;
-                    try
-                    {
-                        string novoNome;
-                        ImageFormat format = FormatoDeArquivo(arq);
-                        using (FileStream origem = new FileStream(arq, FileMode.Open, FileAccess.Read, FileShare.Read))
-                        using (Image img = LerImagemConversao(origem))
-                        {
-                            VerificarImagemEstatica(img);
-                            int finalW = img.Width;
-                            int finalH = img.Height;
-
-                            if (modo == 0)
-                            {
-                                double pct = valor / 100.0;
-                                finalW = checked((int)(img.Width * pct));
-                                finalH = checked((int)(img.Height * pct));
-                            }
-                            else if (modo == 1)
-                            {
-                                int targetW = checked((int)valor);
-                                double ratio = (double)targetW / img.Width;
-                                finalW = targetW;
-                                finalH = checked((int)(img.Height * ratio));
-                            }
-                            else if (modo == 2)
-                            {
-                                int targetH = checked((int)valor);
-                                double ratio = (double)targetH / img.Height;
-                                finalW = checked((int)(img.Width * ratio));
-                                finalH = targetH;
-                            }
-
-                            if (finalW < 1) finalW = 1;
-                            if (finalH < 1) finalH = 1;
-
-                            using (Bitmap bmp = new Bitmap(finalW, finalH))
-                            {
-                                using (Graphics g = Graphics.FromImage(bmp))
-                                {
-                                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
-                                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                                    g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
-
-                                    using (var wrapMode = new ImageAttributes())
-                                    {
-                                        wrapMode.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
-                                        g.DrawImage(img, new Rectangle(0, 0, finalW, finalH), 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, wrapMode);
-                                    }
-                                    
-                                }
-                                string ext = Path.GetExtension(arq);
-                                string pasta = Path.GetDirectoryName(arq);
-                                string nomeSemExt = Path.GetFileNameWithoutExtension(arq);
-                                novoNome = Path.Combine(pasta, string.Format("{0}_{1}x{2}{3}", nomeSemExt, finalW, finalH, ext));
-                                GravarImagemVerificada(bmp, pasta, format, ref temporario);
-                            }
-                        }
-                        string pastaBackup = PastaBackup(arq);
-                        string destino = MoverConversaoSemSobrescrever(temporario, novoNome);
-                        temporario = null;
-                        processados++;
-                        try
-                        {
-                            MoverConversaoSemSobrescrever(arq, Path.Combine(pastaBackup, Path.GetFileName(arq)));
-                            backups++;
-                        }
-                        catch (Exception ex) { falhas.Add(arq + "\r\nSaved: " + destino + "\r\nBackup move failed: " + ex.Message); }
-                    }
-                    catch (Exception ex) { falhas.Add(arq + ": " + ex.Message); }
-                    finally { LimparTemporario(temporario, falhas); }
-                }
-                MostrarRelatorioLote("SAKI | Resize", "Resized: " + processados + " / " + arquivos.Count + "\r\nOriginals moved to BACKUP: " + backups, falhas);
+                ExecutarRedimensionamento(arquivos, modo, valor);
             }
             else MessageBox.Show("Enter a finite positive size.", "SAKI | Resize", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         form.Dispose();
+    }
+
+    static void ExecutarRedimensionamento(List<string> arquivos, int modo, double valor)
+    {
+        int processados = 0;
+        int backups = 0;
+        List<string> falhas = new List<string>();
+
+        foreach (string arq in arquivos)
+        {
+            string temporario = null;
+            try
+            {
+                string novoNome;
+                ImageFormat format = FormatoDeArquivo(arq);
+                using (FileStream origem = new FileStream(arq, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (Image img = LerImagemConversao(origem))
+                {
+                    VerificarImagemEstatica(img);
+                    Size dimensoes = CalcularDimensoesResize(img, modo, valor);
+                    int finalW = dimensoes.Width, finalH = dimensoes.Height;
+
+                    using (Bitmap bmp = new Bitmap(finalW, finalH))
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                        {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighQuality;
+
+                            using (var wrapMode = new ImageAttributes())
+                            {
+                                wrapMode.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                                g.DrawImage(img, new Rectangle(0, 0, finalW, finalH), 0, 0, img.Width, img.Height, GraphicsUnit.Pixel, wrapMode);
+                            }
+
+                        }
+                        string ext = Path.GetExtension(arq);
+                        string pasta = Path.GetDirectoryName(arq);
+                        string nomeSemExt = Path.GetFileNameWithoutExtension(arq);
+                        novoNome = Path.Combine(pasta, string.Format("{0}_{1}x{2}{3}", nomeSemExt, finalW, finalH, ext));
+                        GravarImagemVerificada(bmp, pasta, format, ref temporario);
+                    }
+                }
+                string pastaBackup = PastaBackup(arq);
+                string destino = MoverConversaoSemSobrescrever(temporario, novoNome);
+                temporario = null;
+                processados++;
+                try
+                {
+                    MoverConversaoSemSobrescrever(arq, Path.Combine(pastaBackup, Path.GetFileName(arq)));
+                    backups++;
+                }
+                catch (Exception ex) { falhas.Add(arq + "\r\nSaved: " + destino + "\r\nBackup move failed: " + ex.Message); }
+            }
+            catch (Exception ex) { falhas.Add(arq + ": " + ex.Message); }
+            finally { LimparTemporario(temporario, falhas); }
+        }
+        MostrarRelatorioLote("SAKI | Resize", "Resized: " + processados + " / " + arquivos.Count + "\r\nOriginals moved to BACKUP: " + backups, falhas);
+    }
+
+    static Size CalcularDimensoesResize(Image img, int modo, double valor)
+    {
+        int finalW = img.Width;
+        int finalH = img.Height;
+
+        if (modo == 0)
+        {
+            double pct = valor / 100.0;
+            finalW = checked((int)(img.Width * pct));
+            finalH = checked((int)(img.Height * pct));
+        }
+        else if (modo == 1)
+        {
+            int targetW = checked((int)valor);
+            double ratio = (double)targetW / img.Width;
+            finalW = targetW;
+            finalH = checked((int)(img.Height * ratio));
+        }
+        else if (modo == 2)
+        {
+            int targetH = checked((int)valor);
+            double ratio = (double)targetH / img.Height;
+            finalW = checked((int)(img.Width * ratio));
+            finalH = targetH;
+        }
+
+        if (finalW < 1) finalW = 1;
+        if (finalH < 1) finalH = 1;
+
+        return new Size(finalW, finalH);
     }
 
     static void AbrirJanelaPixelArt(List<string> arquivos)
@@ -1412,7 +1440,7 @@ class Program
     static int[] PixelArtRepairGaps(int[] pixels, int[] reference, int w, int h, int gap)
     {
         int[] output = (int[])pixels.Clone();
-        int[] dx = { 1, 0, 1, 1 }, dy = { 0, 1, 1, -1 };
+        Point[] directions = { new Point(1, 0), new Point(0, 1), new Point(1, 1), new Point(1, -1) };
         const int similar = 3240;
         for (int y = 4; y < h - 4; y++)
         for (int x = 4; x < w - 4; x++)
@@ -1420,10 +1448,10 @@ class Program
             int i = y * w + x, c = pixels[i], source = reference[i];
             if (((uint)c >> 24) < 128 || ((uint)source >> 24) < 128) continue;
             int current = PixelArtGeometryDistance(source, c), best = 0;
-            for (int k = 0; k < dx.Length; k++)
+            foreach (Point direction in directions)
             {
-                int step = dx[k] + dy[k] * w;
-                bool diagonal = dx[k] != 0 && dy[k] != 0;
+                int step = direction.X + direction.Y * w;
+                bool diagonal = direction.X != 0 && direction.Y != 0;
                 for (int t = 1; t <= gap; t++)
                 {
                     int li = i - t * step, ri = i + (gap + 1 - t) * step;
@@ -1596,13 +1624,10 @@ class Program
     static int[] PixelArtSuppressDarkRidges(int[] pixels, int w, int h, int radius)
     {
         int[] output = (int[])pixels.Clone();
-        int[] luma = new int[pixels.Length];
-        for (int i = 0; i < pixels.Length; i++)
-        {
-            int p = pixels[i];
-            luma[i] = (299 * ((p >> 16) & 255) + 587 * ((p >> 8) & 255) + 114 * (p & 255)) / 1000;
-        }
-        int[] dx = { 1, 0, 1, 1 }, dy = { 0, 1, 1, -1 };
+        int[] luma = Array.ConvertAll(pixels, delegate(int p) {
+            return (299 * ((p >> 16) & 255) + 587 * ((p >> 8) & 255) + 114 * (p & 255)) / 1000;
+        });
+        Point[] directions = { new Point(1, 0), new Point(0, 1), new Point(1, 1), new Point(1, -1) };
         for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
         {
@@ -1610,10 +1635,10 @@ class Program
             if (((uint)pixels[i] >> 24) < 128 || luma[i] >= 150) continue;
             int best = 0;
             for (int r = 1; r <= radius; r++)
-            for (int k = 0; k < dx.Length; k++)
+            foreach (Point direction in directions)
             {
-                int ax = x + r * dx[k], ay = y + r * dy[k];
-                int bx = x - r * dx[k], by = y - r * dy[k];
+                int ax = x + r * direction.X, ay = y + r * direction.Y;
+                int bx = x - r * direction.X, by = y - r * direction.Y;
                 if (ax < 0 || ax >= w || ay < 0 || ay >= h ||
                     bx < 0 || bx >= w || by < 0 || by >= h) continue;
                 int a = ay * w + ax, b = by * w + bx;
@@ -2090,7 +2115,8 @@ class Program
         if (histogram.Count <= limit) return;
         List<Color> palette = PixelArtMakePalette(histogram, limit, false);
         ScenicLab[] centers = new ScenicLab[palette.Count];
-        for (int k = 0; k < centers.Length; k++) centers[k] = ScenicToLab(palette[k].ToArgb());
+        int centerIndex = 0;
+        foreach (Color color in palette) centers[centerIndex++] = ScenicToLab(color.ToArgb());
         Dictionary<int, ScenicLab> labs = new Dictionary<int, ScenicLab>();
         int[] original = dither ? (int[])pixels.Clone() : pixels;
         for (int y = 0; y < h; y++)
@@ -2781,9 +2807,10 @@ sealed class SakiCollageForm : Form
                 g.Clear(CanvasColor()); ConfigureGraphics(g);
                 g.ScaleTransform((float)rw / w, (float)rh / h);
                 bool crop = fit.SelectedIndex == 1;
-                for (int i = 0; i < entries.Count; i++)
+                int cellIndex = 0;
+                foreach (Entry entry in entries)
                 {
-                    Entry entry = entries[i]; Rectangle cell = cells[i];
+                    Rectangle cell = cells[cellIndex++];
                     if (isPreview)
                     {
                         if (entry.Thumbnail != null) DrawImage(g, entry.Thumbnail, cell, crop);
