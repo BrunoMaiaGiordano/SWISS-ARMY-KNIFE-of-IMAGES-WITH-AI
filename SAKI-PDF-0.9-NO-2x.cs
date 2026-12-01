@@ -1069,7 +1069,7 @@ class Program
                 try {
                     int w, h;
                     if (rotate)
-                        PixelArtRotationDimensions(source.Width, source.Height, (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
+                        PixelArtRotationDimensions(new Size(source.Width, source.Height), (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
                     else
                         PixelArtDimensions(source, convert, (int)size.Value, factors[scale.SelectedIndex], out w, out h);
                     using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
@@ -1189,7 +1189,7 @@ class Program
                     {
                         int w, h;
                         if (rotateMode)
-                            PixelArtRotationDimensions(img.Width, img.Height, rotationAngle, useRotSprite, factor, out w, out h);
+                            PixelArtRotationDimensions(new Size(img.Width, img.Height), rotationAngle, useRotSprite, factor, out w, out h);
                         else
                             PixelArtDimensions(img, convertMode, longest, factor, out w, out h);
                         using (Bitmap grid = PixelArtBuildGrid(img, convertMode, longest, conversionStyle, maxColors, useDither))
@@ -1276,7 +1276,6 @@ class Program
             }
             int sx = Math.Min(8, Math.Max(1, (int)Math.Ceiling((double)sw / w)));
             int sy = Math.Min(8, Math.Max(1, (int)Math.Ceiling((double)sh / h)));
-            int samples = sx * sy;
             int[][] rows = new int[sy][];
             for (int j = 0; j < sy; j++) rows[j] = new int[sw];
             int[] xs = new int[w * sx];
@@ -1284,8 +1283,7 @@ class Program
                 for (int k = 0; k < sx; k++)
                     xs[x * sx + k] = Math.Min(sw - 1, (int)(((long)(2 * (x * sx + k) + 1) * sw) / (2L * w * sx)));
             int[] output = new int[checked(w * h)];
-            int[] counts = new int[samples], rs = new int[samples], gs = new int[samples], bs = new int[samples];
-            int[] sampleColors = new int[samples], sampleClusters = new int[samples];
+            CrispSampler sampler = new CrispSampler(sx, sy, rows, xs, preserveInk);
             BitmapData data = source.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
             try
             {
@@ -1297,63 +1295,82 @@ class Program
                         Marshal.Copy(IntPtr.Add(data.Scan0, yy * data.Stride), rows[j], 0, sw);
                     }
                     for (int x = 0; x < w; x++)
-                    {
-                        int visible = 0, clusters = 0;
-                        for (int j = 0; j < sy; j++)
-                        for (int k = 0; k < sx; k++)
-                        {
-                            int p = rows[j][xs[x * sx + k]];
-                            if (((uint)p >> 24) < 128) continue;
-                            int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-                            int best = -1, nearest = 32 * 32 * 10 + 1;
-                            for (int c = 0; c < clusters; c++)
-                            {
-                                int dr = r - rs[c] / counts[c], dg = g - gs[c] / counts[c], db = b - bs[c] / counts[c];
-                                int dist = 3 * dr * dr + 6 * dg * dg + db * db;
-                                if (dist < nearest) { nearest = dist; best = c; }
-                            }
-                            if (best < 0)
-                            {
-                                best = clusters++;
-                                counts[best] = rs[best] = gs[best] = bs[best] = 0;
-                            }
-                            counts[best]++; rs[best] += r; gs[best] += g; bs[best] += b;
-                            sampleColors[visible] = p; sampleClusters[visible] = best; visible++;
-                        }
-                        if (visible * 2 < samples || visible == 0) continue;
-                        int chosen = 0;
-                        for (int c = 1; c < clusters; c++)
-                            if (counts[c] > counts[chosen]) chosen = c;
-                        if (preserveInk)
-                        {
-                            int dominantLuma = PixelArtClusterLuma(rs[chosen], gs[chosen], bs[chosen], counts[chosen]);
-                            int ink = -1, inkLuma = 256;
-                            for (int c = 0; c < clusters; c++)
-                            {
-                                int luma = PixelArtClusterLuma(rs[c], gs[c], bs[c], counts[c]);
-                                // Keep a sufficiently supported dark line against a contrasting region.
-                                // Requiring 22% coverage reduces isolated dark speckles.
-                                if (counts[c] * 100 >= visible * 22 && luma <= 100 && dominantLuma - luma >= 55 && luma < inkLuma)
-                                { ink = c; inkLuma = luma; }
-                            }
-                            if (ink >= 0) chosen = ink;
-                        }
-                        int cr = rs[chosen] / counts[chosen], cg = gs[chosen] / counts[chosen], cb = bs[chosen] / counts[chosen];
-                        int bestPixel = 0, bestDistance = int.MaxValue;
-                        for (int i = 0; i < visible; i++)
-                        {
-                            if (sampleClusters[i] != chosen) continue;
-                            int p = sampleColors[i];
-                            int dr = ((p >> 16) & 255) - cr, dg = ((p >> 8) & 255) - cg, db = (p & 255) - cb;
-                            int dist = 3 * dr * dr + 6 * dg * dg + db * db;
-                            if (dist < bestDistance) { bestDistance = dist; bestPixel = p; }
-                        }
-                        output[y * w + x] = bestPixel | unchecked((int)0xFF000000);
-                    }
+                        output[y * w + x] = sampler.Sample(x);
                 }
             }
             finally { source.UnlockBits(data); }
             return PixelArtWriteArgb(output, w, h);
+        }
+    }
+
+    sealed class CrispSampler
+    {
+        readonly int sx, sy, samples;
+        readonly int[][] rows;
+        readonly int[] xs, counts, rs, gs, bs, sampleColors, sampleClusters;
+        readonly bool preserveInk;
+
+        internal CrispSampler(int sx, int sy, int[][] rows, int[] xs, bool preserveInk)
+        {
+            this.sx = sx; this.sy = sy; this.rows = rows; this.xs = xs; this.preserveInk = preserveInk;
+            samples = sx * sy;
+            counts = new int[samples]; rs = new int[samples]; gs = new int[samples]; bs = new int[samples];
+            sampleColors = new int[samples]; sampleClusters = new int[samples];
+        }
+
+        internal int Sample(int x)
+        {
+            int visible = 0, clusters = 0;
+            for (int j = 0; j < sy; j++)
+            for (int k = 0; k < sx; k++)
+            {
+                int p = rows[j][xs[x * sx + k]];
+                if (((uint)p >> 24) < 128) continue;
+                int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+                int best = -1, nearest = 32 * 32 * 10 + 1;
+                for (int c = 0; c < clusters; c++)
+                {
+                    int dr = r - rs[c] / counts[c], dg = g - gs[c] / counts[c], db = b - bs[c] / counts[c];
+                    int dist = 3 * dr * dr + 6 * dg * dg + db * db;
+                    if (dist < nearest) { nearest = dist; best = c; }
+                }
+                if (best < 0)
+                {
+                    best = clusters++;
+                    counts[best] = rs[best] = gs[best] = bs[best] = 0;
+                }
+                counts[best]++; rs[best] += r; gs[best] += g; bs[best] += b;
+                sampleColors[visible] = p; sampleClusters[visible] = best; visible++;
+            }
+            if (visible * 2 < samples || visible == 0) return 0;
+            int chosen = 0;
+            for (int c = 1; c < clusters; c++)
+                if (counts[c] > counts[chosen]) chosen = c;
+            if (preserveInk)
+            {
+                int dominantLuma = PixelArtClusterLuma(rs[chosen], gs[chosen], bs[chosen], counts[chosen]);
+                int ink = -1, inkLuma = 256;
+                for (int c = 0; c < clusters; c++)
+                {
+                    int luma = PixelArtClusterLuma(rs[c], gs[c], bs[c], counts[c]);
+                    // Keep a sufficiently supported dark line against a contrasting region.
+                    // Requiring 22% coverage reduces isolated dark speckles.
+                    if (counts[c] * 100 >= visible * 22 && luma <= 100 && dominantLuma - luma >= 55 && luma < inkLuma)
+                    { ink = c; inkLuma = luma; }
+                }
+                if (ink >= 0) chosen = ink;
+            }
+            int cr = rs[chosen] / counts[chosen], cg = gs[chosen] / counts[chosen], cb = bs[chosen] / counts[chosen];
+            int bestPixel = 0, bestDistance = int.MaxValue;
+            for (int i = 0; i < visible; i++)
+            {
+                if (sampleClusters[i] != chosen) continue;
+                int p = sampleColors[i];
+                int dr = ((p >> 16) & 255) - cr, dg = ((p >> 8) & 255) - cg, db = (p & 255) - cb;
+                int dist = 3 * dr * dr + 6 * dg * dg + db * db;
+                if (dist < bestDistance) { bestDistance = dist; bestPixel = p; }
+            }
+            return bestPixel | unchecked((int)0xFF000000);
         }
     }
 
@@ -1543,8 +1560,8 @@ class Program
                 int l = work[i - 1], r = work[i + 1];
                 if (((uint)l >> 24) >= 128 && ((uint)r >> 24) >= 128 && PixelArtGeometryDistance(l, r) <= similar)
                 {
-                    int runL = PixelArtAxisRunLength(work, w, h, x, y, -1, 0, l, similar, 3);
-                    int runR = PixelArtAxisRunLength(work, w, h, x, y, 1, 0, r, similar, 3);
+                    int runL = PixelArtAxisRunLength(work, new Size(w, h), new Point(x, y), new Point(-1, 0), l, similar);
+                    int runR = PixelArtAxisRunLength(work, new Size(w, h), new Point(x, y), new Point(1, 0), r, similar);
                     int contrast = Math.Min(PixelArtGeometryDistance(c, l), PixelArtGeometryDistance(c, r));
                     int upper = work[i - w], lower = work[i + w];
                     int support = 0;
@@ -1566,8 +1583,8 @@ class Program
                 int u = work[i - w], d = work[i + w];
                 if (((uint)u >> 24) >= 128 && ((uint)d >> 24) >= 128 && PixelArtGeometryDistance(u, d) <= similar)
                 {
-                    int runU = PixelArtAxisRunLength(work, w, h, x, y, 0, -1, u, similar, 3);
-                    int runD = PixelArtAxisRunLength(work, w, h, x, y, 0, 1, d, similar, 3);
+                    int runU = PixelArtAxisRunLength(work, new Size(w, h), new Point(x, y), new Point(0, -1), u, similar);
+                    int runD = PixelArtAxisRunLength(work, new Size(w, h), new Point(x, y), new Point(0, 1), d, similar);
                     int contrast = Math.Min(PixelArtGeometryDistance(c, u), PixelArtGeometryDistance(c, d));
                     int left = work[i - 1], right = work[i + 1];
                     int support = 0;
@@ -1593,8 +1610,11 @@ class Program
         return work;
     }
 
-    static int PixelArtAxisRunLength(int[] pixels, int w, int h, int x, int y, int dx, int dy, int color, int similar, int maxLen)
+    static int PixelArtAxisRunLength(int[] pixels, Size size, Point origin, Point direction, int color, int similar)
     {
+        const int maxLen = 3;
+        int w = size.Width, h = size.Height;
+        int x = origin.X, y = origin.Y, dx = direction.X, dy = direction.Y;
         int length = 0;
         for (int step = 1; step <= maxLen; step++)
         {
@@ -1728,9 +1748,10 @@ class Program
     }
 
     // Independent RotSprite-style rotation; no optional subpixel offset search.
-    static void PixelArtRotationGeometry(int width, int height, int angle,
+    static void PixelArtRotationGeometry(Size size, int angle,
         out int w, out int h, out double cos, out double sin)
     {
+        int width = size.Width, height = size.Height;
         int normalized = ((angle % 360) + 360) % 360;
         // Exact values avoid accidental extra rows/columns for right angles.
         switch (normalized)
@@ -1747,11 +1768,12 @@ class Program
         h = Math.Max(1, (int)Math.Ceiling(width * Math.Abs(sin) + height * Math.Abs(cos) - 1e-9));
     }
 
-    static void PixelArtRotationDimensions(int width, int height, int angle,
+    static void PixelArtRotationDimensions(Size size, int angle,
         bool rotSprite, int factor, out int w, out int h)
     {
         double cos, sin;
-        PixelArtRotationGeometry(width, height, angle, out w, out h, out cos, out sin);
+        int width = size.Width, height = size.Height;
+        PixelArtRotationGeometry(size, angle, out w, out h, out cos, out sin);
         // Three Scale2x passes require 64 times the native pixel count.
         // Cap the largest working array at 64 MiB; no silent quality fallback.
         if (rotSprite && angle % 90 != 0 && (long)width * height > 262144L)
@@ -1820,9 +1842,9 @@ class Program
     static Bitmap PixelArtRotate(Bitmap source, int angle, bool rotSprite)
     {
         int w, h;
-        PixelArtRotationDimensions(source.Width, source.Height, angle, rotSprite, 1, out w, out h);
+        PixelArtRotationDimensions(new Size(source.Width, source.Height), angle, rotSprite, 1, out w, out h);
         double cos, sin;
-        PixelArtRotationGeometry(source.Width, source.Height, angle, out w, out h, out cos, out sin);
+        PixelArtRotationGeometry(new Size(source.Width, source.Height), angle, out w, out h, out cos, out sin);
         int sw = source.Width, sh = source.Height;
         int[] pixels = PixelArtReadArgb(source);
         // RGB under zero alpha is irrelevant for edge matching; keep partial alpha intact.
@@ -1973,13 +1995,26 @@ class Program
 
     // Floyd-Steinberg error diffusion, on the small pixel grid BEFORE enlargement.
     // Do not propagate error to fully transparent pixels.
-    static void PixelArtDiffuse(Color[] pixels, int width, int height, int x, int y,
-        double[] er, double[] eg, double[] eb, double r, double g, double b, double weight)
+    struct PixelArtDiffusion
     {
-        if (x < 0 || x >= width || y < 0 || y >= height) return;
-        int i = y * width + x;
-        if (pixels[i].A == 0) return;
-        er[i] += r * weight; eg[i] += g * weight; eb[i] += b * weight;
+        readonly Color[] pixels;
+        readonly int width, height;
+        readonly double[] er, eg, eb;
+
+        internal PixelArtDiffusion(Color[] pixels, Size size, double[] er, double[] eg, double[] eb)
+        {
+            this.pixels = pixels;
+            width = size.Width; height = size.Height;
+            this.er = er; this.eg = eg; this.eb = eb;
+        }
+
+        internal void Add(int x, int y, double r, double g, double b, double weight)
+        {
+            if (x < 0 || x >= width || y < 0 || y >= height) return;
+            int i = y * width + x;
+            if (pixels[i].A == 0) return;
+            er[i] += r * weight; eg[i] += g * weight; eb[i] += b * weight;
+        }
     }
 
     static void PixelArtReducePalette(Bitmap grid, int limit, bool dither, bool crisp)
@@ -2003,6 +2038,7 @@ class Program
         double[] er = dither ? new double[length] : null;
         double[] eg = dither ? new double[length] : null;
         double[] eb = dither ? new double[length] : null;
+        PixelArtDiffusion diffusion = new PixelArtDiffusion(pixels, new Size(width, height), er, eg, eb);
         Dictionary<int, Color> cache = new Dictionary<int, Color>();
         for (int y = 0; y < height; y++)
         for (int x = 0; x < width; x++)
@@ -2017,10 +2053,10 @@ class Program
                 r = PixelArtClamp(r + er[i]); g = PixelArtClamp(g + eg[i]); b = PixelArtClamp(b + eb[i]);
                 q = PixelArtNearestColor(palette, r, g, b);
                 double dr = r - q.R, dg = g - q.G, db = b - q.B;
-                PixelArtDiffuse(pixels, width, height, x + 1, y, er, eg, eb, dr, dg, db, 7.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x - 1, y + 1, er, eg, eb, dr, dg, db, 3.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x, y + 1, er, eg, eb, dr, dg, db, 5.0 / 16.0);
-                PixelArtDiffuse(pixels, width, height, x + 1, y + 1, er, eg, eb, dr, dg, db, 1.0 / 16.0);
+                diffusion.Add(x + 1, y, dr, dg, db, 7.0 / 16.0);
+                diffusion.Add(x - 1, y + 1, dr, dg, db, 3.0 / 16.0);
+                diffusion.Add(x, y + 1, dr, dg, db, 5.0 / 16.0);
+                diffusion.Add(x + 1, y + 1, dr, dg, db, 1.0 / 16.0);
             }
             else
             {
