@@ -39,6 +39,7 @@ class Program
 
         string exePath = Application.ExecutablePath;
 
+        List<string> avisosInstalacao = new List<string>();
         // Imagem embutida como recurso no EXE: nao necessita de arquivo separado na instalacao.
         Form installForm = new Form {
             Text = "SAKI | Local Installer",
@@ -51,7 +52,8 @@ class Program
             Font = new Font("Segoe UI", 9f),
             AutoScaleMode = AutoScaleMode.Font
         };
-        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); } catch { }
+        try { installForm.Icon = Icon.ExtractAssociatedIcon(exePath); }
+        catch (Exception ex) { avisosInstalacao.Add("Installer icon: " + ex.Message); }
 
         PictureBox artwork = new PictureBox {
             Left = 16, Top = 16, Width = 224, Height = 332,
@@ -65,7 +67,7 @@ class Program
                     using (Image source = Image.FromStream(asset)) artwork.Image = new Bitmap(source);
                 }
             }
-        } catch { /* Nao impede a instalacao se o recurso nao foi incluido na compilacao. */ }
+        } catch (Exception ex) { avisosInstalacao.Add("Installer artwork: " + ex.Message); }
 
         Label heading = new Label {
             Text = "SAKI-0.9", Left = 266, Top = 28, Width = 392, Height = 49,
@@ -117,12 +119,22 @@ class Program
         }
         if (result == DialogResult.Yes)
         {
-            InstalarCaniveteLocal();
-            MessageBox.Show("Swiss Army Knife successfully installed!", "All done!", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            try
+            {
+                InstalarCaniveteLocal(avisosInstalacao);
+                MostrarRelatorioLote("SAKI | Installation", avisosInstalacao.Count == 0
+                    ? "Swiss Army Knife successfully installed!"
+                    : "Installation completed with warnings. Review the details below.", avisosInstalacao);
+            }
+            catch (Exception ex)
+            {
+                avisosInstalacao.Add("Installation error: " + ex.Message);
+                MostrarRelatorioLote("SAKI | Installation", "Installation failed and may be incomplete.", avisosInstalacao);
+            }
         }
     }
 
-    static void InstalarCaniveteLocal()
+    static void InstalarCaniveteLocal(List<string> avisos)
     {
         string exePath = Application.ExecutablePath;
 
@@ -133,7 +145,7 @@ class Program
                 expKey.SetValue("MultipleInvokePromptMinimum", 500, RegistryValueKind.DWord);
             }
         } 
-        catch { }
+        catch (Exception ex) { avisos.Add("Explorer multiple-selection setting: " + ex.Message); }
 
         foreach (string ext in extensoes)
         {
@@ -146,16 +158,16 @@ class Program
 
                 using (RegistryKey shellKey = key.CreateSubKey("shell"))
                 {
-                    ConfigurarItemMenu(shellKey, "0_View", "👁 View/Slideshow", "", string.Format("\"{0}\" -view \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "1_Converter", "🔀 Convert image(s)", "", string.Format("\"{0}\" -convert \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "2_Redimensionar", "📐 Resize", "", string.Format("\"{0}\" -resize \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "2a_ResizeAI", "(<o>) Resize with AI", "", string.Format("\"{0}\" -resizeai \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "2b_ASCIIArt", "₪ Convert to ASCII Art", "", string.Format("\"{0}\" -asciiart \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "2c_PixelArt", "🫀 Pixel Art", "", string.Format("\"{0}\" -pixelart \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "2d_Collage", "▦ Create Collage", "", string.Format("\"{0}\" -collage \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "3_Rotacionar", "🌀 Rotate 90°", "", string.Format("\"{0}\" -rotate \"%1\"", exePath));
-                    ConfigurarItemMenu(shellKey, "4_Renomear", "🆔 Batch Rename", "", string.Format("\"{0}\" -rename \"%1\"", exePath)); 
-                    ConfigurarItemMenu(shellKey, "5_Sobre", "ℹ About", "", string.Format("\"{0}\" -about \"%1\"", exePath));
+                    ConfigurarItemMenu(shellKey, "0_View", "👁 View/Slideshow", "", string.Format("\"{0}\" -view \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "1_Converter", "🔀 Convert image(s)", "", string.Format("\"{0}\" -convert \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "2_Redimensionar", "📐 Resize", "", string.Format("\"{0}\" -resize \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "2a_ResizeAI", "(<o>) Resize with AI", "", string.Format("\"{0}\" -resizeai \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "2b_ASCIIArt", "₪ Convert to ASCII Art", "", string.Format("\"{0}\" -asciiart \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "2c_PixelArt", "🫀 Pixel Art", "", string.Format("\"{0}\" -pixelart \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "2d_Collage", "▦ Create Collage", "", string.Format("\"{0}\" -collage \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "3_Rotacionar", "🌀 Rotate 90°", "", string.Format("\"{0}\" -rotate \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "4_Renomear", "🆔 Batch Rename", "", string.Format("\"{0}\" -rename \"%1\"", exePath), avisos); 
+                    ConfigurarItemMenu(shellKey, "5_Sobre", "ℹ About", "", string.Format("\"{0}\" -about \"%1\"", exePath), avisos);
                 }
             }
         }
@@ -168,7 +180,7 @@ class Program
             using (RegistryKey pdfShell = pdfKey.CreateSubKey("shell"))
             {
                 ConfigurarItemMenu(pdfShell, "0_PdfView", "PDF View", "",
-                    string.Format("\"{0}\" -pdfview \"%1\"", exePath));
+                    string.Format("\"{0}\" -pdfview \"%1\"", exePath), avisos);
             }
         }
 
@@ -180,7 +192,7 @@ class Program
         }
     }
 
-    static RegistryKey ConfigurarItemMenu(RegistryKey shellKey, string id, string texto, string icone, string comando)
+    static RegistryKey ConfigurarItemMenu(RegistryKey shellKey, string id, string texto, string icone, string comando, List<string> avisos)
     {
         RegistryKey itemKey = shellKey.CreateSubKey(id);
         itemKey.SetValue("MUIVerb", texto);
@@ -188,7 +200,8 @@ class Program
         if (!string.IsNullOrEmpty(icone))
             itemKey.SetValue("Icon", icone);
         else
-            try { itemKey.DeleteValue("Icon", false); } catch {}
+            try { itemKey.DeleteValue("Icon", false); }
+            catch (Exception ex) { avisos.Add(itemKey.Name + " | Icon: " + ex.Message); }
 
         using (RegistryKey cmdKey = itemKey.CreateSubKey("command"))
         {
@@ -1689,9 +1702,7 @@ class Program
         } catch { bmp.Dispose(); throw; }
     }
 
-    // RotSprite-style rotation: Scale2x three times, then inverse nearest-neighbor
-    // sampling at native resolution. This is an independent exact-color variant;
-    // it does not implement Xenowhirl's optional subpixel offset search.
+    // Independent RotSprite-style rotation; no optional subpixel offset search.
     static void PixelArtRotationGeometry(int width, int height, int angle,
         out int w, out int h, out double cos, out double sin)
     {
@@ -2343,25 +2354,30 @@ class Program
 
     static void DesinstalarCaniveteLocal()
     {
+        List<string> falhas = new List<string>();
         foreach (string ext in extensoes)
+            RemoverChaveRegistro(string.Format(baseMenuPath, ext), falhas);
+
+        try
         {
-            string path = string.Format(baseMenuPath, ext);
-            try { Registry.CurrentUser.DeleteSubKeyTree(path, false); } catch { }
-        }
-        
-        try 
-        {
-            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer")) 
+            using (RegistryKey expKey = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer"))
             {
                 expKey.DeleteValue("MultipleInvokePromptMinimum", false);
             }
-        } 
-        catch { }
+        }
+        catch (Exception ex) { falhas.Add("Explorer multiple-selection setting: " + ex.Message); }
 
+        RemoverChaveRegistro(string.Format(baseMenuPath, "pdf"), falhas);
+        RemoverChaveRegistro(registryUninstallPath, falhas);
+        MostrarRelatorioLote("SAKI | Uninstall", falhas.Count == 0
+            ? "The Swiss Army Knife has been completely removed from its user."
+            : "Uninstallation incomplete. Review the details below.", falhas);
+    }
 
-        try { Registry.CurrentUser.DeleteSubKeyTree(string.Format(baseMenuPath, "pdf"), false); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree(registryUninstallPath, false); } catch { }
-        MessageBox.Show("The Swiss Army Knife has been completely removed from its user.", "Uninstalled", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    static void RemoverChaveRegistro(string caminho, List<string> falhas)
+    {
+        try { Registry.CurrentUser.DeleteSubKeyTree(caminho, false); }
+        catch (Exception ex) { falhas.Add(caminho + ": " + ex.Message); }
     }
 }
 
@@ -2845,7 +2861,19 @@ sealed class SakiCollageForm : Form
                 MessageBox.Show(this, "Collage saved. Original images were not modified.\n\n" + dest, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, "Could not save collage: " + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally { UseWaitCursor = false; if (created) { try { File.Delete(temp); } catch { } } }
+            finally
+            {
+                UseWaitCursor = false;
+                if (created)
+                {
+                    try { File.Delete(temp); }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(this, "Temporary collage file could not be removed:\n" + temp + "\n\n" + ex.Message,
+                            Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+            }
         }
     }
     protected override void Dispose(bool disposing)
