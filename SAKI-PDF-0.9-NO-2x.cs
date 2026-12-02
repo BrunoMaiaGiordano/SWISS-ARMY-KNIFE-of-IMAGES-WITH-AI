@@ -225,26 +225,8 @@ class Program
         try
         {
             byte[] bytes = File.ReadAllBytes(caminho);
-            if (Path.GetExtension(caminho).ToLower() == ".webp")
-            {
-                IntPtr unmanagedData = Marshal.AllocHGlobal(bytes.Length);
-                IntPtr decodificado = IntPtr.Zero;
-                try
-                {
-                    Marshal.Copy(bytes, 0, unmanagedData, bytes.Length);
-                    int w, h;
-                    decodificado = WebPDecodeBGRA(unmanagedData, (UIntPtr)bytes.Length, out w, out h);
-                    if (decodificado == IntPtr.Zero || w <= 0 || h <= 0)
-                        throw new InvalidDataException("WebP decoding failed.");
-                    using (Bitmap bmp = new Bitmap(w, h, checked(w * 4), PixelFormat.Format32bppArgb, decodificado))
-                        return bmp.Clone(new Rectangle(0, 0, w, h), PixelFormat.Format32bppArgb);
-                }
-                finally
-                {
-                    try { if (decodificado != IntPtr.Zero) WebPFree(decodificado); }
-                    finally { Marshal.FreeHGlobal(unmanagedData); }
-                }
-            }
+            if (string.Equals(Path.GetExtension(caminho), ".webp", StringComparison.OrdinalIgnoreCase))
+                return DecodificarWebP(bytes);
             else
             {
                 MemoryStream ms = new MemoryStream(bytes);
@@ -328,12 +310,10 @@ class Program
 
         try
         {
-            foreach (string ext in extensoes)
-            {
-                imagensDaPasta.AddRange(Directory.GetFiles(pasta, "*." + ext));
-            }
-            HashSet<string> unique = new HashSet<string>(imagensDaPasta, StringComparer.OrdinalIgnoreCase);
-            imagensDaPasta = new List<string>(unique);
+            HashSet<string> formatos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string ext in extensoes) formatos.Add("." + ext);
+            foreach (string caminho in Directory.EnumerateFiles(pasta))
+                if (formatos.Contains(Path.GetExtension(caminho))) imagensDaPasta.Add(caminho);
             imagensDaPasta.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
         }
         catch
@@ -348,7 +328,8 @@ class Program
             indexInicial = 0;
         }
 
-        Application.Run(new VisualizadorForm(imagensDaPasta, indexInicial));
+        using (VisualizadorForm viewer = new VisualizadorForm(imagensDaPasta, indexInicial))
+            Application.Run(viewer);
     }
 
     static void MostrarSobre()
@@ -372,6 +353,10 @@ class Program
     static void ExecutarFilaLote(string acao, string[] args)
     {
         if (args.Length < 2) return;
+        bool visualizacao = acao == "-view";
+        int esperaSilencio = visualizacao ? 200 : 2000;
+        int esperaMaxima = visualizacao ? 1000 : 15000;
+        int intervalo = visualizacao ? 50 : 150;
         string fila = Path.Combine(Path.GetTempPath(), "SAKI-Batch-08-" + acao.TrimStart('-') + "-" +
             System.Diagnostics.Process.GetCurrentProcess().SessionId);
         using (Mutex entrada = new Mutex(false, @"Local\SAKI_08_Batch_Queue_" + acao))
@@ -429,8 +414,8 @@ class Program
                             }
                         }
                         finally { entrada.ReleaseMutex(); }
-                        if (silencio.ElapsedMilliseconds >= 2000 || total.ElapsedMilliseconds >= 15000) break;
-                        Thread.Sleep(150);
+                        if (silencio.ElapsedMilliseconds >= esperaSilencio || total.ElapsedMilliseconds >= esperaMaxima) break;
+                        Thread.Sleep(intervalo);
                     }
                     if (lote.Count > 0)
                     {
@@ -653,23 +638,64 @@ class Program
             if (n == 0) throw new EndOfStreamException("Incomplete WebP file.");
             lidos += n;
         }
-        if (bytes.Length >= 21 && bytes[12] == 'V' && bytes[13] == 'P' && bytes[14] == '8' && bytes[15] == 'X' && (bytes[20] & 2) != 0)
-            throw new NotSupportedException("Animated WebP: kept unchanged to avoid losing frames.");
+        return DecodificarWebP(bytes);
+    }
+
+    static Bitmap DecodificarWebP(byte[] bytes)
+    {
+        if (bytes.Length < 12 || bytes[0] != 'R' || bytes[1] != 'I' ||
+            bytes[2] != 'F' || bytes[3] != 'F' || bytes[8] != 'W' ||
+            bytes[9] != 'E' || bytes[10] != 'B' || bytes[11] != 'P')
+            throw new InvalidDataException("Invalid WebP header.");
+        if (bytes.Length >= 21 && bytes[12] == 'V' && bytes[13] == 'P' &&
+            bytes[14] == '8' && bytes[15] == 'X' && (bytes[20] & 2) != 0)
+            throw new NotSupportedException("Animated WebP is not supported; original kept unchanged.");
+
         GCHandle pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
         IntPtr pixels = IntPtr.Zero;
         try
         {
             int w, h;
             pixels = WebPDecodeBGRA(pin.AddrOfPinnedObject(), (UIntPtr)bytes.Length, out w, out h);
-            if (pixels == IntPtr.Zero || w <= 0 || h <= 0) throw new InvalidDataException("WebP decoding failed.");
-            using (Bitmap view = new Bitmap(w, h, checked(w * 4), PixelFormat.Format32bppArgb, pixels))
-                return view.Clone(new Rectangle(0, 0, w, h), PixelFormat.Format32bppArgb);
+            if (pixels == IntPtr.Zero || w <= 0 || h <= 0)
+                throw new InvalidDataException("WebP decoding failed: corrupt or unsupported image.");
+            return CopiarPixelsWebP(pixels, w, h);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw new InvalidOperationException("libwebp.dll does not export the required WebP decoding function.", ex);
         }
         finally
         {
             try { if (pixels != IntPtr.Zero) WebPFree(pixels); }
             finally { pin.Free(); }
         }
+    }
+
+    static Bitmap CopiarPixelsWebP(IntPtr pixels, int w, int h)
+    {
+        // Own the pixel buffer independently of libwebp.
+        int rowBytes = checked(w * 4);
+        Bitmap bitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        try
+        {
+            byte[] row = new byte[rowBytes];
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, w, h),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                if (Math.Abs((long)data.Stride) < rowBytes)
+                    throw new InvalidDataException("Invalid WebP bitmap stride.");
+                for (int y = 0; y < h; y++)
+                {
+                    Marshal.Copy(IntPtr.Add(pixels, checked(y * rowBytes)), row, 0, rowBytes);
+                    Marshal.Copy(row, 0, IntPtr.Add(data.Scan0, checked(y * data.Stride)), rowBytes);
+                }
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch { bitmap.Dispose(); throw; }
     }
 
     static void GravarWebPConversao(Image img, Stream saida, float qualidade)
@@ -2468,7 +2494,15 @@ class VisualizadorForm : Form
         pb.SizeMode = PictureBoxSizeMode.Zoom;
         this.Controls.Add(pb);
 
-        AtualizarImagem();
+        Shown += delegate { BeginInvoke(new MethodInvoker(AtualizarImagem)); };
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        Image antiga = pb.Image;
+        pb.Image = null;
+        if (antiga != null) antiga.Dispose();
+        base.OnFormClosed(e);
     }
 
     private void AtualizarImagem()
