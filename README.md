@@ -2,6 +2,17 @@
 
 SWISS ARMY KNIFE of IMAGES
 -------------
+👁View/Slideshow</br>
+🔀Convert image(s)</br>
+ASCII Art Support</br>
+📐Resize</br>
+<(o)> Resize With A.I.</br>
+🌀 Rotate 90°</br>
+🆔 Batch Rename</br>
+🫀 Pixel Art</br>
+▦ Create Collage</br>
+PDF viewer</br>
+
 SAKI-PDF-0.9-NO-2x is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
 
 <img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_No_blur.jpg">
