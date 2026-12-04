@@ -1,9 +1,12 @@
 [![aislop](https://badges.scanaislop.com/score/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI.svg)](https://scanaislop.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI)
+
 SWISS ARMY KNIFE of IMAGES
+-------------
+SAKI-PDF-0.9-NO-2x is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
 
 <img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_No_blur.jpg">
-SAKI-PDF-0.9-NO-2x is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
---
+
+
 👁View/Slideshow
 🔀Convert image(s)
 ASCII Art Support
@@ -14,7 +17,11 @@ ASCII Art Support
 🫀 Pixel Art
 ▦ Create Collage
 PDF viewer
---
+
+Enlarged and restored images with Real-ESRGAN 
+-------------
+<img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_building_restored.jpg">
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/SAKI_plymouth_restored.jpg">
 
 INSTALLATION
 -------------
