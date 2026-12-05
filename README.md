@@ -37,6 +37,12 @@ Enlarged and restored images with Real-ESRGAN
 <img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_building_restored.jpg">
 <img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/SAKI_plymouth_restored.jpg">
 
+Create Collages with your Favorites Pictures 
+-------------
+<img width="869" height="595" alt="image" src="https://github.com/user-attachments/assets/5443983d-cda6-4dce-86ab-0c9cc64f31f6" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f1c9f582-9d1a-4341-813b-e4d5ab2ca62e" />
+
+
 INSTALLATION
 -------------
 Unzip the ZIP file, open the "SAKI-0.9" folder, and run the "SAKI-0.9.exe" file. Don't worry; it performs a local installation that does not require Administrator privileges.
