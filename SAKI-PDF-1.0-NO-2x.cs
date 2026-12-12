@@ -75,7 +75,7 @@ class Program
         } catch (Exception ex) { avisosInstalacao.Add("Installer artwork: " + ex.Message); }
 
         Label heading = new Label {
-            Text = "SAKI-0.9", Left = 266, Top = 28, Width = 392, Height = 49,
+            Text = "SAKI-1.0 | Absolute Cinema", Left = 266, Top = 28, Width = 392, Height = 49,
             Font = new Font("Segoe UI", 23f, FontStyle.Bold),
             ForeColor = Color.FromArgb(161, 21, 72)
         };
@@ -930,7 +930,8 @@ class Program
 
     static void ExecutarEdicaoFotos(List<string> arquivos, SakiPhotoSettings settings)
     {
-        int saved = 0;
+        int saved = 0, gpuSaved = 0;
+        string backendDetail = "";
         List<string> errors = new List<string>();
         SakiPhotoEngine engine = new SakiPhotoEngine(settings);
         ExecutarComProgresso("SAKI | Absolute CINEMA!", arquivos.Count, delegate(Action<int, string> report) {
@@ -960,11 +961,14 @@ class Program
                     MoverConversaoSemSobrescrever(temp, destination);
                     temp = null;
                     saved++;
+                    if(engine.Backend=="GPU")gpuSaved++;
+                    backendDetail=engine.BackendDetail??"";
                 } catch (Exception ex) { errors.Add(file + "\r\n" + ex.GetType().Name + ": " + ex.Message); }
-                finally { LimparTemporario(temp, errors); report(++done, "Processed: " + Path.GetFileName(file)); }
+                finally { LimparTemporario(temp, errors); report(++done, "Processed: " + Path.GetFileName(file) + " [" + (engine.Backend??"CPU") + "]"); }
             }
         });
         MostrarRelatorioLote("SAKI | Absolute CINEMA!", "Edited: " + saved + " / " + arquivos.Count +
+            "\r\nGPU-assisted: " + gpuSaved + " | CPU only: " + (saved-gpuSaved) + "\r\nLast successful render: " + backendDetail +
             "\r\nNot processed: " + (arquivos.Count - saved) + "\r\nOriginals kept unchanged. New files use the _edited suffix.", errors);
     }
 
@@ -3351,11 +3355,13 @@ sealed class SakiPhotoSettings
 {
     internal SakiPhotoPreset Preset;
     internal SakiCube Lut;
+    internal bool UseGpu = true;
     internal int[] Hue = new int[7], HueSat = new int[7], HueLight = new int[7];
     internal int HueOverlap;
     internal double Strength = 1, Gamma = 1;
     internal int Black = 0, White = 255, Brightness, Contrast, Saturation;
     internal double Exposure;
+    internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness;
     internal byte[][] Curves;
 }
 
@@ -3367,7 +3373,7 @@ sealed class SakiPhotoCurve : Control
     internal event EventHandler CurveChanged;
     internal SakiPhotoCurve()
     {
-        DoubleBuffered = true; BackColor = Color.White; MinimumSize = new Size(180, 125);
+        DoubleBuffered = true; BackColor = Color.White; MinimumSize = new Size(180, 92);
         for (int i = 0; i < 4; i++) points[i] = Identity();
     }
     static List<PointF> Identity() { return new List<PointF> { new PointF(0, 0), new PointF(1, 1) }; }
@@ -3469,9 +3475,25 @@ sealed class SakiPhotoEngine
     readonly SakiCube cube;
     readonly SakiHue hue;
     readonly double grain, vignette;
+    readonly bool useGpu;
+    readonly int vibrance, hdr, sharpness;
+    readonly int[] toneDelta = new int[256];
+    readonly bool advancedColor;
+    internal string Backend {get;private set;}
+    internal string BackendDetail {get;private set;}
     internal SakiPhotoEngine(SakiPhotoSettings s)
     {
         SakiPhotoPreset p = s.Preset;
+        useGpu=s.UseGpu;
+        vibrance=s.Vibrance; hdr=s.Hdr; sharpness=s.Sharpness;
+        advancedColor=s.Highlights!=0 || s.Shadows!=0 || vibrance!=0;
+        for(int i=0;i<256;i++) {
+            double x=i/255.0;
+            // Soft tonal masks: zero at the endpoints; strongest in their own ranges.
+            double shadow=6.75*x*(1-x)*(1-x)*(1-x);
+            double highlight=6.75*x*x*x*(1-x);
+            toneDelta[i]=(int)Math.Round(.32*(s.Shadows*shadow+s.Highlights*highlight)*255/100.0);
+        }
         cube=s.Lut; hue=new SakiHue(s);
         grain=p==null?0:p.Grain; vignette=p==null?0:p.Vignette;
         presetSat = p == null ? 1024 : (int)Math.Round((1+p.Saturation)*1024);
@@ -3490,7 +3512,11 @@ sealed class SakiPhotoEngine
                     y += (c==0 ? p.Warmth*mid+split+p.Tint*mid*.45 : c==1 ? -p.Tint*mid-split*.35 : -p.Warmth*mid-split+p.Tint*mid*.45);
                 }
                 presetLut[c][i] = ToByte(y);
-                y = Expose(x,exposure); y = Limit(y+s.Brightness/100.0*.5);
+                if(s.Temperature!=0) {
+                    double amount=s.Temperature/100.0*.19;
+                    y=Limit(x+amount*(c == 0 ? 1 : c == 1 ? 0.12 : -1)*4*x*(1-x));
+                } else y=x;
+                y = Expose(y,exposure); y = Limit(y+s.Brightness/100.0*.5);
                 y = Limit((y-.5)*Math.Pow(2,s.Contrast/50.0)+.5);
                 y = Limit((y*255-s.Black)/(s.White-s.Black)); y = Math.Pow(y,1/s.Gamma);
                 int level = ToByte(y);
@@ -3533,27 +3559,483 @@ sealed class SakiPhotoEngine
             }
             BitmapData data = output.LockBits(new Rectangle(0,0,output.Width,output.Height),ImageLockMode.ReadWrite,PixelFormat.Format32bppArgb);
             try {
-                Size frame = output.Size;
-                byte[] row = new byte[checked(output.Width*4)];
-                for (int y = 0; y < output.Height; y++) {
-                    IntPtr ptr = IntPtr.Add(data.Scan0,checked(y*data.Stride)); Marshal.Copy(ptr,row,0,row.Length);
-                    for (int x = 0; x < row.Length; x += 4) {
-                        int b=row[x],g=row[x+1],r=row[x+2];
-                        if (strength != 0) {
-                            int pr=presetLut[0][r],pg=presetLut[1][g],pb=presetLut[2][b]; Sat(ref pr,ref pg,ref pb,presetSat);
-                            if(cube!=null) cube.Apply(ref pr,ref pg,ref pb);
-                            if(grain>0 || vignette>0) FilmTexture(x/4,y,frame,ref pr,ref pg,ref pb);
-                            r += ((pr-r)*strength+512)>>10; g += ((pg-g)*strength+512)>>10; b += ((pb-b)*strength+512)>>10;
-                        }
-                        r=manualLut[0][r]; g=manualLut[1][g]; b=manualLut[2][b]; Sat(ref r,ref g,ref b,manualSat); hue.Apply(ref r,ref g,ref b);
-                        row[x]=(byte)b; row[x+1]=(byte)g; row[x+2]=(byte)r; // alpha untouched
-                    }
-                    Marshal.Copy(row,0,ptr,row.Length);
+                Backend="CPU";BackendDetail="CPU multicore";
+                Size frame=output.Size;
+                if(!TryGpu(data,frame))RenderRows(data,frame);
+                if(hdr!=0 || sharpness!=0) {
+                    SakiPhotoDetail.Apply(data,frame,hdr,sharpness);
+                    BackendDetail += " + CPU multicore (HDR / sharpness)";
                 }
             } finally { output.UnlockBits(data); }
             return output;
         } catch { output.Dispose(); throw; }
     }
+    // Each worker owns its row buffer; the locked bitmap is never used via GDI+ on worker threads.
+    void RenderRows(BitmapData data,Size frame)
+    {
+        int stride=data.Stride, rowBytes=checked(frame.Width*4);
+        IntPtr scan=data.Scan0;
+        int workers=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1));
+        if(workers==1 || (long)frame.Width*frame.Height<65536 || frame.Height<16)
+        {
+            byte[] row=new byte[rowBytes];
+            for(int y=0;y<frame.Height;y++) RenderRow(scan,stride,frame,y,row);
+            return;
+        }
+        var options=new System.Threading.Tasks.ParallelOptions {MaxDegreeOfParallelism=workers};
+        System.Threading.Tasks.Parallel.For<byte[]>(0,frame.Height,options,
+            delegate {return new byte[rowBytes];},
+            delegate(int y,System.Threading.Tasks.ParallelLoopState state,byte[] row) {
+                RenderRow(scan,stride,frame,y,row);return row;
+            },delegate(byte[] row) { });
+    }
+    void TransformPixel(int x,int y,Size frame,ref int r,ref int g,ref int b)
+    {
+        if (strength != 0) {
+            int pr=presetLut[0][r],pg=presetLut[1][g],pb=presetLut[2][b]; Sat(ref pr,ref pg,ref pb,presetSat);
+            if(cube!=null) cube.Apply(ref pr,ref pg,ref pb);
+            if(grain>0 || vignette>0) FilmTexture(x,y,frame,ref pr,ref pg,ref pb);
+            r += ((pr-r)*strength+512)>>10; g += ((pg-g)*strength+512)>>10; b += ((pb-b)*strength+512)>>10;
+        }
+        r=manualLut[0][r]; g=manualLut[1][g]; b=manualLut[2][b]; Sat(ref r,ref g,ref b,manualSat); hue.Apply(ref r,ref g,ref b);
+        if(advancedColor) ApplyAdvancedColor(ref r,ref g,ref b);
+    }
+    void ApplyAdvancedColor(ref int r,ref int g,ref int b)
+    {
+        int delta=toneDelta[(54*r+183*g+19*b+128)>>8];
+        r=Clip(r+delta);g=Clip(g+delta);b=Clip(b+delta);
+        if(vibrance==0)return;
+        int hi=Math.Max(r,Math.Max(g,b)),lo=Math.Min(r,Math.Min(g,b));
+        int amount=vibrance>0? (vibrance* (255-hi+lo)*768)/(255*100) : vibrance*768/100;
+        Sat(ref r,ref g,ref b,1024+amount);
+    }
+    void RenderRow(IntPtr scan,int stride,Size frame,int y,byte[] row)
+    {
+        IntPtr ptr=IntPtr.Add(scan,checked(y*stride));
+        Marshal.Copy(ptr,row,0,row.Length);
+        for (int x = 0; x < row.Length; x += 4) {
+            int b=row[x],g=row[x+1],r=row[x+2];
+            TransformPixel(x/4,y,frame,ref r,ref g,ref b);
+            row[x]=(byte)b; row[x+1]=(byte)g; row[x+2]=(byte)r; // alpha untouched
+        }
+        Marshal.Copy(row,0,ptr,row.Length);
+    }
+    bool TryGpu(BitmapData data,Size frame)
+    {
+        long count=(long)frame.Width*frame.Height;
+        if(!useGpu){BackendDetail="GPU disabled by user";return false;}
+        if(count<65536||count>33554432){BackendDetail="CPU: image outside GPU size policy";return false;}
+        // The CPU uses doubles. Hard hue-range boundaries can differ with GPU float math.
+        if(hue.RequiresExactRange){BackendDetail="CPU: hard hue-range boundaries";return false;}
+        if(SakiOpenCl.Disabled){BackendDetail="CPU fallback: "+SakiOpenCl.UnavailableReason;return false;}
+        try {
+            int[] p=new int[2592];float[] f=new float[770];
+            for(int c=0;c<3;c++)for(int i=0;i<256;i++){
+                p[c*256+i]=presetLut[c][i];p[768+c*256+i]=manualLut[c][i];
+            }
+            p[2325]=frame.Width;p[2326]=frame.Height;p[2327]=strength;p[2328]=presetSat;p[2329]=manualSat;
+            f[0]=(float)grain;f[1]=(float)vignette;
+            float[] cubeData=cube==null?null:cube.ExportGpu(p,f);
+            hue.ExportGpu(p);
+            p[2334]=advancedColor?1:0;p[2335]=vibrance;
+            Array.Copy(toneDelta,0,p,2336,256);
+            return GpuPixels(data,frame,p,f,cubeData);
+        } catch(Exception ex){BackendDetail="CPU fallback: "+ex.Message;return false;}
+    }
+    bool GpuPixels(BitmapData data,Size frame,int[] p,float[] f,float[] cubeData)
+    {
+        int rowBytes=checked(frame.Width*4);
+        byte[] pixels=new byte[checked(rowBytes*frame.Height)];
+        for(int y=0;y<frame.Height;y++)Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),pixels,y*rowBytes,rowBytes);
+        string detail;
+        if(!SakiOpenCl.TryRender(pixels,p,f,cubeData,out detail)){BackendDetail="CPU fallback: "+detail;return false;}
+        if(!CheckGpuSample(data,frame,pixels)){BackendDetail="CPU fallback: GPU color check exceeded tolerance";return false;}
+        for(int y=0;y<frame.Height;y++)Marshal.Copy(pixels,y*rowBytes,IntPtr.Add(data.Scan0,checked(y*data.Stride)),rowBytes);
+        Backend="GPU";BackendDetail="OpenCL: "+detail;return true;
+    }
+    // Compare a distributed sample against the original CPU formulas before committing GPU output.
+    bool CheckGpuSample(BitmapData data,Size frame,byte[] pixels)
+    {
+        int count=pixels.Length/4, samples=Math.Min(256,count);
+        for(int i=0;i<samples;i++){
+            int k=(int)((long)i*(count-1)/Math.Max(1,samples-1));
+            int y=k/frame.Width,x=k%frame.Width;
+            IntPtr ptr=IntPtr.Add(data.Scan0,checked(y*data.Stride+x*4));
+            int b=Marshal.ReadByte(ptr),g=Marshal.ReadByte(ptr,1),r=Marshal.ReadByte(ptr,2),alpha=Marshal.ReadByte(ptr,3);
+            TransformPixel(x,y,frame,ref r,ref g,ref b);
+            int offset=k*4;
+            if(Math.Abs(b-pixels[offset])>1||Math.Abs(g-pixels[offset+1])>1||Math.Abs(r-pixels[offset+2])>1||alpha!=pixels[offset+3])return false;
+        }
+        return true;
+    }
+
+}
+
+// Spatial effects use a separate immutable input so parallel rows never read edited neighbours.
+static class SakiPhotoDetail
+{
+    sealed class Frame
+    {
+        internal readonly int Width,Height,RowBytes;
+        internal readonly byte[] Pixels;
+        internal Frame(BitmapData data,Size size)
+        {
+            Width=size.Width;Height=size.Height;RowBytes=checked(Width*4);
+            Pixels=new byte[checked(RowBytes*Height)];
+            for(int y=0;y<Height;y++)Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),Pixels,y*RowBytes,RowBytes);
+        }
+        internal int Index(int x,int y){return y*RowBytes+x*4;}
+        internal int Luma(int i){return (54*Pixels[i+2]+183*Pixels[i+1]+19*Pixels[i]+128)>>8;}
+        internal int Neighbour(int x,int y,int center)
+        {
+            int i=Index(Math.Max(0,Math.Min(Width-1,x)),Math.Max(0,Math.Min(Height-1,y)));
+            int alpha=Pixels[i+3];return (Luma(i)*alpha+center*(255-alpha)+127)/255;
+        }
+    }
+    sealed class LocalTone
+    {
+        readonly int width,height;
+        readonly float[] values;
+        internal LocalTone(Frame frame)
+        {
+            double scale=Math.Min(1.0,384.0/Math.Max(frame.Width,frame.Height));
+            width=Math.Max(1,(int)Math.Round(frame.Width*scale));height=Math.Max(1,(int)Math.Round(frame.Height*scale));
+            values=BuildGrid(frame,width,height);
+            int radius=Math.Max(1,(int)Math.Round(Math.Min(width,height)*.045));
+            Blur(values,width,height,radius);
+        }
+        static float[] BuildGrid(Frame frame,int w,int h)
+        {
+            float[] grid=new float[w*h];
+            System.Threading.Tasks.Parallel.For(0,h,Options(),delegate(int gy) {
+                int y0=gy*frame.Height/h,y1=(gy+1)*frame.Height/h;
+                for(int gx=0;gx<w;gx++) {
+                    int x0=gx*frame.Width/w,x1=(gx+1)*frame.Width/w;
+                    long sum=0,weight=0;
+                    for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++) {
+                        int i=frame.Index(x,y),a=frame.Pixels[i+3];sum+=(long)frame.Luma(i)*a;weight+=a;
+                    }
+                    grid[gy*w+gx]=weight==0?128f:(float)sum/weight;
+                }
+            });
+            return grid;
+        }
+        static void Blur(float[] grid,int w,int h,int radius)
+        {
+            float[] temp=new float[grid.Length];
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+                float sum=0;int lo=Math.Max(0,x-radius),hi=Math.Min(w-1,x+radius);
+                for(int k=lo;k<=hi;k++)sum+=grid[y*w+k];temp[y*w+x]=sum/(hi-lo+1);
+            }
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+                float sum=0;int lo=Math.Max(0,y-radius),hi=Math.Min(h-1,y+radius);
+                for(int k=lo;k<=hi;k++)sum+=temp[k*w+x];grid[y*w+x]=sum/(hi-lo+1);
+            }
+        }
+        internal double At(int x,int y,Frame frame)
+        {
+            double gx=Math.Max(0,Math.Min(width-1,(x+.5)*width/frame.Width-.5));
+            double gy=Math.Max(0,Math.Min(height-1,(y+.5)*height/frame.Height-.5));
+            int a=(int)gx,b=(int)gy,c=Math.Min(width-1,a+1),d=Math.Min(height-1,b+1);
+            double tx=gx-a,ty=gy-b;
+            double top=values[b*width+a]*(1-tx)+values[b*width+c]*tx;
+            double bottom=values[d*width+a]*(1-tx)+values[d*width+c]*tx;
+            return top*(1-ty)+bottom*ty;
+        }
+    }
+    static System.Threading.Tasks.ParallelOptions Options()
+    {return new System.Threading.Tasks.ParallelOptions {MaxDegreeOfParallelism=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1))};}
+    internal static void Apply(BitmapData data,Size size,int hdr,int sharpness)
+    {
+        if(hdr==0&&sharpness==0)return;
+        Frame frame=new Frame(data,size);
+        LocalTone local=hdr==0?null:new LocalTone(frame);
+        var effect=new DetailPass(frame,local,hdr,sharpness);
+        int stride=data.Stride;IntPtr scan=data.Scan0;
+        System.Threading.Tasks.Parallel.For<byte[]>(0,frame.Height,Options(),
+            delegate {return new byte[frame.RowBytes];},
+            delegate(int y,System.Threading.Tasks.ParallelLoopState state,byte[] row) {
+                effect.RenderRow(y,row);Marshal.Copy(row,0,IntPtr.Add(scan,checked(y*stride)),row.Length);return row;
+            },delegate(byte[] row){});
+    }
+    sealed class DetailPass
+    {
+        readonly Frame frame;readonly LocalTone local;readonly double hdr,sharpness;
+        internal DetailPass(Frame source,LocalTone tone,int h,int sharp)
+        {frame=source;local=tone;hdr=h/100.0;sharpness=sharp/100.0;}
+        internal void RenderRow(int y,byte[] row)
+        {
+            Buffer.BlockCopy(frame.Pixels,y*frame.RowBytes,row,0,row.Length);
+            for(int x=0;x<frame.Width;x++) {
+                int i=frame.Index(x,y),j=x*4;
+                if(frame.Pixels[i+3]==0)continue;
+                int lum=frame.Luma(i);double shift=0;
+                if(local!=null) {
+                    double baseTone=local.At(x,y,frame),v=lum/255.0;
+                    // Compress broad tonal extremes and enhance local contrast with restrained gain.
+                    shift=hdr*((128-baseTone)*.36+(lum-baseTone)*.50)*4*v*(1-v);
+                }
+                if(sharpness>0)shift+=sharpness*1.3*(lum-Blur3(x,y,lum));
+                int delta=(int)Math.Round(Math.Max(-64,Math.Min(64,shift)));
+                for(int c=0;c<3;c++)row[j+c]=(byte)Math.Max(0,Math.Min(255,frame.Pixels[i+c]+delta));
+            }
+        }
+        double Blur3(int x,int y,int lum)
+        {
+            int axial=frame.Neighbour(x-1,y,lum)+frame.Neighbour(x+1,y,lum)+frame.Neighbour(x,y-1,lum)+frame.Neighbour(x,y+1,lum);
+            int corner=frame.Neighbour(x-1,y-1,lum)+frame.Neighbour(x+1,y-1,lum)+frame.Neighbour(x-1,y+1,lum)+frame.Neighbour(x+1,y+1,lum);
+            return (4*lum+2*axial+corner)/16.0;
+        }
+    }
+}
+
+// OpenCL 1.2 is optional. No managed wrapper or SDK is required to build SAKI.
+// The driver is loaded lazily; the CPU remains the authoritative fallback.
+static class SakiOpenCl
+{
+    const string Library = "OpenCL.dll";
+    const ulong DeviceGpu = 4, MemReadWrite = 1, MemReadOnly = 4, MemCopyHost = 32;
+    const uint DeviceName = 0x102B, BuildLog = 0x1183;
+    const int ChunkPixels = 1048576;
+    static readonly object gate = new object();
+    static IntPtr context, queue, program, kernel;
+    static bool attempted;
+    static volatile bool disabled;
+    static string deviceName, unavailable;
+    internal static bool Disabled {get{return disabled;}}
+    internal static string UnavailableReason {get{return unavailable;}}
+    static readonly float[] emptyCube = {0f};
+
+    [DllImport(Library, ExactSpelling=true)] static extern int clGetPlatformIDs(uint count, [Out] IntPtr[] platforms, out uint found);
+    [DllImport(Library, ExactSpelling=true)] static extern int clGetDeviceIDs(IntPtr platform, ulong type, uint count, [Out] IntPtr[] devices, out uint found);
+    [DllImport(Library, ExactSpelling=true)] static extern int clGetDeviceInfo(IntPtr device,uint param,UIntPtr size,[Out] byte[] value,out UIntPtr actual);
+    [DllImport(Library, ExactSpelling=true)] static extern IntPtr clCreateContext(IntPtr properties,uint count,IntPtr[] devices,IntPtr notify,IntPtr user,out int error);
+    [DllImport(Library, ExactSpelling=true)] static extern IntPtr clCreateCommandQueue(IntPtr context,IntPtr device,ulong props,out int error);
+    [DllImport(Library, ExactSpelling=true)] static extern IntPtr clCreateProgramWithSource(IntPtr context,uint count,IntPtr[] sources,UIntPtr[] lengths,out int error);
+    [DllImport(Library, ExactSpelling=true,CharSet=CharSet.Ansi)] static extern int clBuildProgram(IntPtr program,uint count,IntPtr[] devices,string options,IntPtr notify,IntPtr user);
+    [DllImport(Library, ExactSpelling=true)] static extern int clGetProgramBuildInfo(IntPtr program,IntPtr device,uint param,UIntPtr size,[Out] byte[] value,out UIntPtr actual);
+    [DllImport(Library, ExactSpelling=true,CharSet=CharSet.Ansi)] static extern IntPtr clCreateKernel(IntPtr program,string name,out int error);
+    [DllImport(Library, ExactSpelling=true)] static extern IntPtr clCreateBuffer(IntPtr context,ulong flags,UIntPtr size,IntPtr host,out int error);
+    [DllImport(Library, ExactSpelling=true,EntryPoint="clSetKernelArg")] static extern int SetMemArg(IntPtr kernel,uint index,UIntPtr size,ref IntPtr value);
+    [DllImport(Library, ExactSpelling=true,EntryPoint="clSetKernelArg")] static extern int SetIntArg(IntPtr kernel,uint index,UIntPtr size,ref int value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clEnqueueNDRangeKernel(IntPtr queue,IntPtr kernel,uint dimensions,IntPtr offset,UIntPtr[] global,IntPtr local,uint waitCount,IntPtr waitList,IntPtr evt);
+    [DllImport(Library, ExactSpelling=true)] static extern int clEnqueueReadBuffer(IntPtr queue,IntPtr buffer,uint blocking,UIntPtr offset,UIntPtr size,IntPtr destination,uint waitCount,IntPtr waitList,IntPtr evt);
+    [DllImport(Library, ExactSpelling=true)] static extern int clReleaseMemObject(IntPtr value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clReleaseKernel(IntPtr value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clReleaseProgram(IntPtr value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clReleaseCommandQueue(IntPtr value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clReleaseContext(IntPtr value);
+    [DllImport(Library, ExactSpelling=true)] static extern int clFinish(IntPtr value);
+
+    static SakiOpenCl()
+    {
+        AppDomain.CurrentDomain.ProcessExit += delegate {lock(gate) Release();};
+    }
+    static void Check(int code,string operation)
+    { if(code!=0)throw new InvalidOperationException(operation+" (OpenCL "+code+")"); }
+    static void CheckHandle(IntPtr handle,int code,string operation)
+    { Check(code,operation);if(handle==IntPtr.Zero)throw new InvalidOperationException(operation+": null handle"); }
+    static string Decode(byte[] bytes)
+    { return Encoding.UTF8.GetString(bytes).TrimEnd('\0').Trim(); }
+    static string Name(IntPtr device)
+    {
+        UIntPtr length;
+        Check(clGetDeviceInfo(device,DeviceName,UIntPtr.Zero,null,out length),"GPU name size");
+        byte[] name=new byte[checked((int)length.ToUInt64())];
+        Check(clGetDeviceInfo(device,DeviceName,length,name,out length),"GPU name");
+        return Decode(name);
+    }
+    static string CompilerLog(IntPtr device)
+    {
+        UIntPtr length;
+        if(clGetProgramBuildInfo(program,device,BuildLog,UIntPtr.Zero,null,out length)!=0||length.ToUInt64()>1048576)return "";
+        byte[] log=new byte[(int)length.ToUInt64()];
+        return clGetProgramBuildInfo(program,device,BuildLog,length,log,out length)==0?Decode(log):"";
+    }
+    static void Release()
+    {
+        if(queue!=IntPtr.Zero)clFinish(queue);
+        if(kernel!=IntPtr.Zero){clReleaseKernel(kernel);kernel=IntPtr.Zero;}
+        if(program!=IntPtr.Zero){clReleaseProgram(program);program=IntPtr.Zero;}
+        if(queue!=IntPtr.Zero){clReleaseCommandQueue(queue);queue=IntPtr.Zero;}
+        if(context!=IntPtr.Zero){clReleaseContext(context);context=IntPtr.Zero;}
+    }
+    static void Create(IntPtr device)
+    {
+        int error;IntPtr[] devices={device};
+        context=clCreateContext(IntPtr.Zero,1,devices,IntPtr.Zero,IntPtr.Zero,out error);CheckHandle(context,error,"Create context");
+        queue=clCreateCommandQueue(context,device,0,out error);CheckHandle(queue,error,"Create queue");
+        byte[] source=Encoding.ASCII.GetBytes(KernelSource);
+        GCHandle pin=GCHandle.Alloc(source,GCHandleType.Pinned);
+        try {program=clCreateProgramWithSource(context,1,new[]{pin.AddrOfPinnedObject()},new[]{(UIntPtr)source.Length},out error);CheckHandle(program,error,"Create program");}
+        finally {pin.Free();}
+        error=clBuildProgram(program,1,devices,"-cl-std=CL1.2",IntPtr.Zero,IntPtr.Zero);
+        if(error!=0)throw new InvalidOperationException("OpenCL build "+error+": "+CompilerLog(device));
+        kernel=clCreateKernel(program,"photo",out error);CheckHandle(kernel,error,"Create kernel");
+        deviceName=Name(device);
+    }
+    static bool Initialize()
+    {
+        if(attempted)return kernel!=IntPtr.Zero;
+        attempted=true;
+        try {
+            uint count;
+            Check(clGetPlatformIDs(0,null,out count),"Find OpenCL platforms");
+            IntPtr[] platforms=new IntPtr[checked((int)count)];
+            Check(clGetPlatformIDs(count,platforms,out count),"Read OpenCL platforms");
+            foreach(IntPtr platform in platforms) {
+                uint found;
+                if(clGetDeviceIDs(platform,DeviceGpu,0,null,out found)!=0||found==0)continue;
+                IntPtr[] devices=new IntPtr[checked((int)found)];
+                if(clGetDeviceIDs(platform,DeviceGpu,found,devices,out found)!=0)continue;
+                foreach(IntPtr device in devices) {
+                    try {Create(device);return true;}
+                    catch(Exception ex){unavailable=ex.Message;Release();}
+                }
+            }
+            if(unavailable==null)unavailable="No compatible OpenCL GPU";
+        } catch(Exception ex){unavailable=ex.Message;Release();}
+        return false;
+    }
+    static IntPtr Buffer(Array data,int byteCount)
+    {
+        GCHandle pin=GCHandle.Alloc(data,GCHandleType.Pinned);
+        try {return Buffer(pin.AddrOfPinnedObject(),byteCount,MemReadOnly);}
+        finally {pin.Free();}
+    }
+    static IntPtr Buffer(IntPtr data,int byteCount,ulong access)
+    {
+        int error;IntPtr buffer=clCreateBuffer(context,access|MemCopyHost,(UIntPtr)byteCount,data,out error);
+        if(error!=0||buffer==IntPtr.Zero){if(buffer!=IntPtr.Zero)clReleaseMemObject(buffer);CheckHandle(buffer,error,"Create GPU buffer");}
+        return buffer;
+    }
+    static void Bind(uint index,IntPtr buffer)
+    { Check(SetMemArg(kernel,index,(UIntPtr)IntPtr.Size,ref buffer),"Bind GPU buffer"); }
+    static void Free(IntPtr buffer) {if(buffer!=IntPtr.Zero)clReleaseMemObject(buffer);}
+    static void RunChunk(IntPtr host,int offset,int count)
+    {
+        IntPtr pixels=IntPtr.Zero;
+        try {
+            int length=checked(count*4);IntPtr destination=IntPtr.Add(host,checked(offset*4));
+            pixels=Buffer(destination,length,MemReadWrite);Bind(0,pixels);
+            Check(SetIntArg(kernel,4,(UIntPtr)4,ref offset),"Set GPU offset");
+            Check(clEnqueueNDRangeKernel(queue,kernel,1,IntPtr.Zero,new[]{(UIntPtr)count},IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero),"Run GPU kernel");
+            Check(clEnqueueReadBuffer(queue,pixels,1,UIntPtr.Zero,(UIntPtr)length,destination,0,IntPtr.Zero,IntPtr.Zero),"Read GPU result");
+        } finally {Free(pixels);}
+    }
+    static void Run(byte[] pixels,int[] ints,float[] floats,float[] cube)
+    {
+        IntPtr p=IntPtr.Zero,f=IntPtr.Zero,c=IntPtr.Zero;
+        GCHandle pin=GCHandle.Alloc(pixels,GCHandleType.Pinned);
+        try {
+            p=Buffer(ints,checked(ints.Length*4));f=Buffer(floats,checked(floats.Length*4));
+            float[] lut=cube??emptyCube;c=Buffer(lut,checked(lut.Length*4));
+            Bind(1,p);Bind(2,f);Bind(3,c);
+            int total=pixels.Length/4;
+            for(int offset=0;offset<total;) {
+                int count=Math.Min(ChunkPixels,total-offset);RunChunk(pin.AddrOfPinnedObject(),offset,count);offset+=count;
+            }
+        } finally {Free(c);Free(f);Free(p);pin.Free();}
+    }
+    internal static bool TryRender(byte[] pixels,int[] ints,float[] floats,float[] cube,out string detail)
+    {
+        lock(gate) {
+            if(!Initialize()){detail=unavailable;disabled=true;return false;}
+            try {Run(pixels,ints,floats,cube);detail=deviceName;return true;}
+            catch(Exception ex){unavailable=ex.Message;Release();detail=unavailable;disabled=true;return false;}
+        }
+    }
+    const string KernelSource = @"
+#pragma OPENCL FP_CONTRACT OFF
+#define PL 0
+#define ML 768
+#define LOW 1536
+#define HUE 2304
+#define SAT 2311
+#define LIGHT 2318
+#define WIDTH 2325
+#define HEIGHT 2326
+#define STRENGTH 2327
+#define PSAT 2328
+#define MSAT 2329
+#define CUBE_MODE 2330
+#define CUBE_SIZE 2331
+#define HUE_ACTIVE 2332
+#define OVERLAP 2333
+inline int clip8(int v) { return clamp(v,0,255); }
+inline int3 saturation8(int3 v,int scale) {
+    if(scale==1024) return v;
+    int l=(54*v.x+183*v.y+19*v.z+128)>>8;
+    return clamp((int3)(l)+(((v-l)*scale+512)>>10),0,255);
+}
+inline float interp(float a,float b,float t) {return a+(b-a)*t;}
+inline int lutbyte(float v) {return v<=0.0f?0:v>=1.0f?255:(int)(v*255.0f+0.5f);}
+inline float cube_channel(__global const float *d,int i,int sg,int sb,float3 t) {
+    float lo=interp(interp(d[i],d[i+3],t.x),interp(d[i+sg],d[i+sg+3],t.x),t.y);
+    int j=i+sb;
+    float hi=interp(interp(d[j],d[j+3],t.x),interp(d[j+sg],d[j+sg+3],t.x),t.y);
+    return interp(lo,hi,t.z);
+}
+inline int3 apply_cube(int3 v,__global const int *p,__global const float *f,__global const float *d) {
+    int3 k=(int3)(p[LOW+v.x],p[LOW+256+v.y],p[LOW+512+v.z]);
+    float3 t=(float3)(f[2+v.x],f[258+v.y],f[514+v.z]);
+    if(p[CUBE_MODE]==1) return (int3)(lutbyte(interp(d[k.x*3],d[(k.x+1)*3],t.x)),lutbyte(interp(d[k.y*3+1],d[(k.y+1)*3+1],t.y)),lutbyte(interp(d[k.z*3+2],d[(k.z+1)*3+2],t.z)));
+    int sg=p[CUBE_SIZE]*3,sb=p[CUBE_SIZE]*sg,i=k.z*sb+k.y*sg+k.x*3;
+    return (int3)(lutbyte(cube_channel(d,i,sg,sb,t)),lutbyte(cube_channel(d,i+1,sg,sb,t)),lutbyte(cube_channel(d,i+2,sg,sb,t)));
+}
+inline int3 film(int3 v,int x,int y,__global const int *p,__global const float *f) {
+    float dx=2.0f*x/max(1,p[WIDTH]-1)-1.0f,dy=2.0f*y/max(1,p[HEIGHT]-1)-1.0f;
+    float shade=1.0f-f[1]*min(1.0f,(dx*dx+dy*dy)*0.5f);
+    uint seed=(uint)x*374761393u+(uint)y*668265263u+1274126177u;
+    seed=(seed^(seed>>13))*1274126177u;seed^=seed>>16;
+    float n=((seed&65535u)/65535.0f-0.5f)*2.0f*f[0]*255.0f;
+    return clamp(convert_int3_rte(convert_float3(v)*shade+n),0,255);
+}
+inline float wrap_h(float v){return v-floor(v);}
+inline float adjust_h(float v,float a){return clamp(a<0.0f?v*(1.0f+a):v+(1.0f-v)*a,0.0f,1.0f);}
+inline float blend_h(__global const int *p,int base,int i,int j,float t){return p[base]+p[base+i]*(1.0f-t)+p[base+j]*t;}
+inline float hchannel(float p,float q,float t){
+    t=wrap_h(t);if(t<1.0f/6.0f)return p+(q-p)*6.0f*t;
+    if(t<0.5f)return q;if(t<2.0f/3.0f)return p+(q-p)*(2.0f/3.0f-t)*6.0f;return p;
+}
+inline int3 apply_hue(int3 v,__global const int *p) {
+    float3 c=convert_float3(v)/255.0f;
+    float hi=max(c.x,max(c.y,c.z)),lo=min(c.x,min(c.y,c.z)),d=hi-lo,l=(hi+lo)*0.5f,h=0.0f,s=0.0f;
+    if(d>0.0f){
+        s=d/(1.0f-fabs(2.0f*l-1.0f));
+        h=wrap_h((hi==c.x?(c.y-c.z)/d:hi==c.y?(c.z-c.x)/d+2.0f:(c.x-c.y)/d+4.0f)/6.0f);
+        float pos=h*6.0f;int a=min(5,(int)floor(pos)),i=a+1,j=(a+1)%6+1;
+        float frac=pos-a,w=p[OVERLAP]/100.0f,t=w==0.0f?(frac<0.5f?0.0f:1.0f):clamp((frac-(0.5f-w*0.5f))/w,0.0f,1.0f);
+        h=wrap_h(h+blend_h(p,HUE,i,j,t)/360.0f);
+        s=adjust_h(s,clamp(blend_h(p,SAT,i,j,t)/100.0f,-1.0f,1.0f));
+        l=adjust_h(l,clamp(blend_h(p,LIGHT,i,j,t)/100.0f,-1.0f,1.0f));
+    } else l=adjust_h(l,p[LIGHT]/100.0f);
+    float q=l<0.5f?l*(1.0f+s):l+s-l*s,a=2.0f*l-q;
+    return convert_int3_rte(clamp((float3)(hchannel(a,q,h+1.0f/3.0f),hchannel(a,q,h),hchannel(a,q,h-1.0f/3.0f)),0.0f,1.0f)*255.0f);
+}
+__kernel void photo(__global uchar4 *pixels,__global const int *p,__global const float *f,__global const float *cube,int offset) {
+    size_t k=get_global_id(0);uchar4 bgra=pixels[k];int3 v=(int3)(bgra.z,bgra.y,bgra.x);
+    if(p[STRENGTH]!=0){
+        int3 a=(int3)(p[PL+v.x],p[PL+256+v.y],p[PL+512+v.z]);a=saturation8(a,p[PSAT]);
+        if(p[CUBE_MODE]!=0)a=apply_cube(a,p,f,cube);
+        if(f[0]>0.0f||f[1]>0.0f){int pixel=offset+(int)k;a=film(a,pixel%p[WIDTH],pixel/p[WIDTH],p,f);}
+        v+=((a-v)*p[STRENGTH]+512)>>10;
+    }
+    v=(int3)(p[ML+v.x],p[ML+256+v.y],p[ML+512+v.z]);v=saturation8(v,p[MSAT]);
+    if(p[HUE_ACTIVE]!=0)v=apply_hue(v,p);
+    if(p[2334]!=0){
+        int delta=p[2336+((54*v.x+183*v.y+19*v.z+128)>>8)];
+        v=clamp(v+delta,0,255);
+        int a=p[2335];
+        if(a!=0){
+            int hi=max(v.x,max(v.y,v.z)),lo=min(v.x,min(v.y,v.z));
+            int amount=a>0?a*(255-hi+lo)*768/(255*100):a*768/100;
+            v=saturation8(v,1024+amount);
+        }
+    }
+    pixels[k]=(uchar4)(v.z,v.y,v.x,bgra.w);
+}
+";
 }
 
 sealed class SakiPhotoSlider : UserControl
@@ -3562,13 +4044,17 @@ sealed class SakiPhotoSlider : UserControl
     internal event EventHandler ValueChanged;
     internal SakiPhotoSlider(string title,int min,int max,int initial,int divisor)
     {
-        Height=46; Dock=DockStyle.Top; Margin=new Padding(0,0,0,2);
-        Label label=new Label { Text=title, AutoSize=true, Left=0,Top=4 };
+        Height=26; Dock=DockStyle.Top; Margin=Padding.Empty;
+        TableLayoutPanel line=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,112));
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,60));
+        line.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        Label label=new Label {Text=title,AutoEllipsis=true,Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Margin=Padding.Empty};
         number=new NumericUpDown { Minimum=(decimal)min/divisor,Maximum=(decimal)max/divisor,Value=(decimal)initial/divisor,
-            DecimalPlaces=divisor==1?0:1,Increment=1m/divisor,Width=75,Height=22,Top=0,TextAlign=HorizontalAlignment.Right,Anchor=AnchorStyles.Top|AnchorStyles.Right };
-        bar=new TrackBar { Minimum=min,Maximum=max,Value=initial,TickStyle=TickStyle.None,AutoSize=false,Height=23,Top=23,Left=0,SmallChange=1,LargeChange=divisor==1?10:5,Anchor=AnchorStyles.Left|AnchorStyles.Right|AnchorStyles.Top };
-        Controls.AddRange(new Control[]{label,number,bar});
-        Resize += delegate { number.Left=Math.Max(0,Width-number.Width); bar.Width=Width; }; number.Left=Math.Max(0,Width-number.Width); bar.Width=Width;
+            DecimalPlaces=divisor==1?0:1,Increment=1m/divisor,Dock=DockStyle.Fill,TextAlign=HorizontalAlignment.Right,Margin=new Padding(1,2,0,0) };
+        bar=new TrackBar { Minimum=min,Maximum=max,Value=initial,TickStyle=TickStyle.None,AutoSize=false,Dock=DockStyle.Fill,SmallChange=1,LargeChange=divisor==1?10:5,Margin=Padding.Empty };
+        line.Controls.Add(label,0,0);line.Controls.Add(bar,1,0);line.Controls.Add(number,2,0);Controls.Add(line);
         bar.ValueChanged += delegate { if(syncing)return; syncing=true; number.Value=(decimal)bar.Value/divisor; syncing=false; RaiseChanged(); };
         number.ValueChanged += delegate { if(syncing)return; syncing=true; bar.Value=(int)Math.Round(number.Value*divisor); syncing=false; RaiseChanged(); };
     }
@@ -3593,26 +4079,38 @@ sealed class SakiPhotoEditorForm : Form
     readonly int[] hueValues=new int[7],hueSatValues=new int[7],hueLightValues=new int[7];
     int hueRangeIndex;
     readonly SakiPhotoSlider hueShift=new SakiPhotoSlider("Hue (degrees)",-180,180,0,1);
-    readonly SakiPhotoSlider hueSat=new SakiPhotoSlider("Range saturation",-100,100,0,1);
-    readonly SakiPhotoSlider hueLight=new SakiPhotoSlider("Range lightness",-100,100,0,1);
+    readonly SakiPhotoSlider hueSat=new SakiPhotoSlider("Range sat.",-100,100,0,1);
+    readonly SakiPhotoSlider hueLight=new SakiPhotoSlider("Lightness",-100,100,0,1);
     readonly SakiPhotoSlider hueOverlap=new SakiPhotoSlider("Overlap (%)",0,100,0,1);
     readonly ComboBox hueRange=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
-    readonly SakiPhotoSlider strength = new SakiPhotoSlider("Preset strength (%)",0,100,100,1);
+    readonly SakiPhotoSlider strength = new SakiPhotoSlider("Strength (%)",0,100,100,1);
     readonly SakiPhotoCurve curve = new SakiPhotoCurve { Dock=DockStyle.Fill };
     readonly SakiPhotoSlider black = new SakiPhotoSlider("Black point",0,254,0,1);
     readonly SakiPhotoSlider white = new SakiPhotoSlider("White point",1,255,255,1);
-    readonly SakiPhotoSlider gamma = new SakiPhotoSlider("Midtones / gamma",2,30,10,10);
+    readonly SakiPhotoSlider gamma = new SakiPhotoSlider("Gamma",2,30,10,10);
     readonly SakiPhotoSlider brightness = new SakiPhotoSlider("Brightness",-100,100,0,1);
     readonly SakiPhotoSlider contrast = new SakiPhotoSlider("Contrast",-100,100,0,1);
     readonly SakiPhotoSlider saturation = new SakiPhotoSlider("Saturation",-100,100,0,1);
     readonly SakiPhotoSlider exposure = new SakiPhotoSlider("Exposure (EV)",-40,40,0,10);
+    readonly SakiPhotoSlider temperature=new SakiPhotoSlider("Temperature",-100,100,0,1);
+    readonly SakiPhotoSlider highlights=new SakiPhotoSlider("Highlights",-100,100,0,1);
+    readonly SakiPhotoSlider shadows=new SakiPhotoSlider("Shadows",-100,100,0,1);
+    readonly SakiPhotoSlider vibrance=new SakiPhotoSlider("Vibrance",-100,100,0,1);
+    readonly SakiPhotoSlider hdr=new SakiPhotoSlider("HDR Effect",0,100,0,1);
+    readonly SakiPhotoSlider sharpness=new SakiPhotoSlider("Sharpness",0,100,0,1);
     readonly CheckBox before = new CheckBox { Text="Show originals", AutoSize=true, Margin=new Padding(12,8,5,0) };
+    readonly CheckBox gpu = new CheckBox { Text="GPU (Auto)",Checked=true,AutoSize=true,Margin=new Padding(6,8,0,0) };
     readonly Label pageLabel = new Label { AutoSize=true, Margin=new Padding(12,9,12,0) };
     readonly Button previous = new Button { Text="<",Width=36,Height=30 };
     readonly Button next = new Button { Text=">",Width=36,Height=30 };
     readonly Label selectionLabel = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=90 };
     int page, activeTile; bool updating, closed;
+    int previewRevision;
+    TableLayoutPanel previewGrid,body,controlColumns,primaryControls,secondaryControls;
+    int layoutMode=-1;
+    bool arrangingControls;
+    SakiPhotoLargePreview largePreview;
     internal SakiPhotoSettings Settings { get; private set; }
 
     internal SakiPhotoEditorForm(List<string> files)
@@ -3622,35 +4120,38 @@ sealed class SakiPhotoEditorForm : Form
         StartPosition=FormStartPosition.CenterScreen; BackColor=Color.White;
         Font=new Font("Segoe UI",9f); AutoScaleMode=AutoScaleMode.Font;
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
-        ClientSize=new Size(Math.Min(1200,Math.Max(680,work.Width-70)),Math.Min(900,Math.Max(480,work.Height-100)));
-        MinimumSize=new Size(690,480);
+        ClientSize=new Size(Math.Min(1200,Math.Max(680,work.Width-70)),Math.Min(960,Math.Max(480,work.Height-70)));
+        MinimumSize=new Size(990,590);
         BuildLayout(); WireEvents();
-        Shown += delegate { LoadPage(); };
+        Shown += delegate { ArrangeControls(); LoadPage(); };
     }
     static Label Heading(string text)
     { return new Label { Text=text, Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, Font=new Font("Segoe UI",10f,FontStyle.Bold), ForeColor=Color.FromArgb(80,30,49) }; }
     static void AddRow(TableLayoutPanel t,Control control,int height)
     {
         int row=t.RowCount++; t.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
-        control.Dock=DockStyle.Fill; control.Margin=new Padding(3,2,3,2); t.Controls.Add(control,0,row);
+        control.Dock=DockStyle.Fill; control.Margin=new Padding(3,1,3,1); t.Controls.Add(control,0,row);
     }
     void BuildLayout()
     {
         TableLayoutPanel root=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Padding=new Padding(12), BackColor=Color.White };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); root.RowStyles.Add(new RowStyle(SizeType.Percent,100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
-        TableLayoutPanel body=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1 };
+        body=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=2,RowCount=1 };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,340)); body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         body.Controls.Add(BuildPreview(),0,0); body.Controls.Add(BuildControls(),1,0);
         root.Controls.Add(body,0,0);
-        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=3,RowCount=1 };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
-        Label info=new Label { Text="New edited copies. Originals kept. Full resolution; metadata is not copied.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.DimGray };
+        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=4,RowCount=1 };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
+        Label info=new Label { Text="New edited copies. Originals kept. Full resolution; metadata is not copied.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.DimGray,AutoEllipsis=true };
         Button cancel=new Button { Text="Cancel",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel,Margin=new Padding(4,8,4,4) };
-        Button apply=new Button { Text="Apply to all ("+paths.Count+")",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,30,83),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(4,8,4,4) };
+        Button reset=new Button { Text="Reset all adjustments",Dock=DockStyle.Fill,Margin=new Padding(4,8,4,4),DialogResult=DialogResult.None };
+        reset.Click += delegate { ResetAll(); };
+        Button apply=new Button { Text="OK - Apply to all ("+paths.Count+")",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,30,83),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(4,8,4,4) };
         apply.FlatAppearance.BorderSize=0;
         apply.Click += delegate { Settings=Snapshot(); DialogResult=DialogResult.OK; Close(); };
-        footer.Controls.Add(info,0,0); footer.Controls.Add(cancel,1,0); footer.Controls.Add(apply,2,0); root.Controls.Add(footer,0,1);
+        footer.Controls.Add(info,0,0); footer.Controls.Add(cancel,1,0); footer.Controls.Add(reset,2,0); footer.Controls.Add(apply,3,0); root.Controls.Add(footer,0,1);
         Controls.Add(root); CancelButton=cancel;
+        body.SizeChanged += delegate { ArrangeControls(); };
     }
     Control BuildPreview()
     {
@@ -3661,6 +4162,7 @@ sealed class SakiPhotoEditorForm : Form
         FlowLayoutPanel nav=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false,AutoScroll=false,Margin=Padding.Empty };
         nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before}); panel.Controls.Add(nav,0,1);
         TableLayoutPanel grid=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=3,RowCount=3,BackColor=Color.FromArgb(230,230,230),Padding=new Padding(1),Margin=Padding.Empty };
+        previewGrid=grid;
         for(int i=0;i<3;i++){grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));}
         for(int i=0;i<9;i++) {
             int index=i;
@@ -3668,55 +4170,118 @@ sealed class SakiPhotoEditorForm : Form
             tile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tile.RowStyles.Add(new RowStyle(SizeType.Percent,100));tile.RowStyles.Add(new RowStyle(SizeType.Absolute,20));
             views[i]=new PictureBox { Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(243,243,243),Margin=Padding.Empty,Cursor=Cursors.Hand };
             captions[i]=new Label { Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty,ForeColor=Color.DimGray };
-            views[i].Click += delegate { if(originals[index]!=null){activeTile=index;UpdateSelection();OpenLargePreview();} };
-            captions[i].Click += delegate { if(originals[index]!=null){activeTile=index;UpdateSelection();} };
+            views[i].Click += delegate { SelectTile(index); };
+            views[i].DoubleClick += delegate { if(SelectTile(index))OpenLargePreview(); };
+            captions[i].Click += delegate { SelectTile(index); };
             tile.Controls.Add(views[i],0,0);tile.Controls.Add(captions[i],0,1);grid.Controls.Add(tile,i%3,i/3);
         }
         panel.Controls.Add(grid,0,2); panel.Controls.Add(selectionLabel,0,3); return panel;
     }
+    static TableLayoutPanel ControlStack()
+    {
+        TableLayoutPanel stack=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=0,Margin=Padding.Empty,Padding=new Padding(2,0,2,0)};
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return stack;
+    }
     Control BuildControls()
     {
-        Panel scroll=new Panel { Dock=DockStyle.Fill,AutoScroll=true,BackColor=Color.White,Margin=Padding.Empty };
-        TableLayoutPanel stack=new TableLayoutPanel { Dock=DockStyle.Top,ColumnCount=1,RowCount=0,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(2,0,8,4) };
-        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        Panel host=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty};
+        primaryControls=ControlStack();secondaryControls=ControlStack();
+        BuildPrimaryControls(primaryControls);BuildSecondaryControls(secondaryControls);
+        controlColumns=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=2};
+        controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        controlColumns.RowStyles.Add(new RowStyle(SizeType.Absolute,StackHeight(primaryControls)));
+        controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,0,1);
+        host.Controls.Add(controlColumns);layoutMode=0;
+        return host;
+    }
+    void BuildPrimaryControls(TableLayoutPanel stack)
+    {
         PictureBox logo=new PictureBox {Image=cinemaLogo=SakiCinemaLogo.Create(),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.White};
-        AddRow(stack,logo,130);
-        AddRow(stack,Heading("Presets"),28);
-        Button browse=new Button { Text="🎞 PhotoGRAM/Absolute CINEMA!",BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat };
-        browse.FlatAppearance.BorderSize=0;
-        browse.Click += delegate { BrowsePresets(); }; AddRow(stack,browse,38);
-        AddRow(stack,presetName,25);
-        AddRow(stack,strength,50);
-        AddRow(stack,Heading("Controls"),28);
-        TableLayoutPanel curveHeader=new TableLayoutPanel { ColumnCount=3,RowCount=1 };
-        curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,42)); curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,58)); curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));
-        Label curveLabel=new Label { Text="Curves",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft };
-        ComboBox channel=new ComboBox { DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill };
-        channel.Items.AddRange(new object[]{"RGB (master)","Red","Green","Blue"}); channel.SelectedIndex=0;
-        channel.SelectedIndexChanged += delegate { curve.Channel=channel.SelectedIndex; };
-        Button resetCurve=new Button { Text="Reset",Dock=DockStyle.Fill };resetCurve.Click += delegate { curve.ResetChannel(); };
-        curveHeader.Controls.Add(curveLabel,0,0);curveHeader.Controls.Add(channel,1,0);curveHeader.Controls.Add(resetCurve,2,0);AddRow(stack,curveHeader,29);
-        AddRow(stack,curve,145); AddRow(stack,new Label { Text="Click / drag points. Right-click to remove.",ForeColor=Color.DimGray },25);
-        AddRow(stack,Heading("Levels"),26); AddRow(stack,black,50);AddRow(stack,white,50);AddRow(stack,gamma,50);
-        AddRow(stack,brightness,50); AddRow(stack,contrast,50); AddRow(stack,saturation,50); AddRow(stack,exposure,50);
-        AddRow(stack,Heading("Hue / Saturation"),28);
-        hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,30);
-        AddRow(stack,hueShift,50);AddRow(stack,hueSat,50);AddRow(stack,hueLight,50);AddRow(stack,hueOverlap,50);
-        Button reset=new Button { Text="Reset all adjustments" };reset.Click += delegate { ResetAll(); };AddRow(stack,reset,34);
-        scroll.Controls.Add(stack); return scroll;
+        AddRow(stack,logo,102);
+        AddRow(stack,Heading("Presets"),20);
+        Button browse=new Button {Text="🎞 PhotoGRAM/Absolute CINEMA!",BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+        browse.FlatAppearance.BorderSize=0;browse.Click += delegate { BrowsePresets(); };AddRow(stack,browse,32);
+        AddRow(stack,presetName,21);AddRow(stack,strength,25);
+        TableLayoutPanel engineHeader=new TableLayoutPanel {ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
+        gpu.Margin=Padding.Empty;gpu.Dock=DockStyle.Fill;
+        engineHeader.Controls.Add(Heading("Controls"),0,0);engineHeader.Controls.Add(gpu,1,0);AddRow(stack,engineHeader,20);
+        tips.SetToolTip(gpu,"Use OpenCL GPU when available; uncheck for CPU multicore only.");
+        TableLayoutPanel curveHeader=new TableLayoutPanel {ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+        curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,42));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,58));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));
+        Label curveLabel=new Label {Text="Curves",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
+        ComboBox channel=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill,Margin=Padding.Empty};
+        channel.Items.AddRange(new object[]{"RGB (master)","Red","Green","Blue"});channel.SelectedIndex=0;
+        channel.SelectedIndexChanged += delegate {curve.Channel=channel.SelectedIndex;};
+        Button resetCurve=new Button {Text="Reset",Dock=DockStyle.Fill,Margin=new Padding(2,0,0,0)};resetCurve.Click += delegate {curve.ResetChannel();};
+        curveHeader.Controls.Add(curveLabel,0,0);curveHeader.Controls.Add(channel,1,0);curveHeader.Controls.Add(resetCurve,2,0);AddRow(stack,curveHeader,27);
+        AddRow(stack,curve,88);tips.SetToolTip(curve,"Click / drag points. Right-click to remove.");
+        AddRow(stack,Heading("Levels"),20);AddRow(stack,black,25);AddRow(stack,white,25);AddRow(stack,gamma,25);
+    }
+    void BuildSecondaryControls(TableLayoutPanel stack)
+    {
+        AddRow(stack,brightness,25);AddRow(stack,contrast,25);AddRow(stack,saturation,25);AddRow(stack,exposure,25);
+        AddRow(stack,Heading("Hue / Saturation"),21);
+        hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,27);
+        AddRow(stack,hueShift,25);AddRow(stack,hueSat,25);AddRow(stack,hueLight,25);AddRow(stack,hueOverlap,25);
+        AddRow(stack,Heading("Advanced adjustments"),20);
+        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness}) AddRow(stack,slider,25);
+        tips.SetToolTip(hdr,"Single-image HDR look: tonal compression and local detail. Not true HDR capture.");
+        tips.SetToolTip(sharpness,"Luminance sharpening; preserves alpha. Full-resolution output uses the native pixel grid.");
+        // Absorb unused height without stretching the final slider.
+        stack.RowCount++;
+        stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+    }
+    static int StackHeight(TableLayoutPanel stack)
+    {
+        int height=stack.Padding.Vertical;
+        foreach(RowStyle row in stack.RowStyles)
+            if(row.SizeType==SizeType.Absolute) height+=(int)Math.Ceiling(row.Height);
+        return height;
+    }
+    void ArrangeControls()
+    {
+        if(arrangingControls||body==null||primaryControls==null||secondaryControls==null||controlColumns==null||closed)return;
+        int primaryHeight=StackHeight(primaryControls),secondaryHeight=StackHeight(secondaryControls);
+        int unit=Math.Max(15,Font.Height);
+        int singleWidth=(340*unit+7)/15,doubleWidth=2*singleWidth;
+        // Keep every adjustment visible: single column when tall enough, two when short.
+        int mode=body.ClientSize.Height>=primaryHeight+secondaryHeight+8?0:1;
+        if(mode==1)doubleWidth=Math.Min(doubleWidth,Math.Max(520,body.ClientSize.Width-220));
+        if(mode==layoutMode && (int)body.ColumnStyles[1].Width==(mode==1?doubleWidth:singleWidth))return;
+        arrangingControls=true;body.SuspendLayout();controlColumns.SuspendLayout();
+        try {
+            body.ColumnStyles[1].Width=mode==1?doubleWidth:singleWidth;
+            primaryControls.Parent=null;secondaryControls.Parent=null;
+            controlColumns.ColumnStyles.Clear();controlColumns.RowStyles.Clear();
+            if(mode==1) {
+                controlColumns.ColumnCount=2;controlColumns.RowCount=1;
+                controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
+                controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,1,0);
+            } else {
+                controlColumns.ColumnCount=1;controlColumns.RowCount=2;
+                controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                controlColumns.RowStyles.Add(new RowStyle(SizeType.Absolute,primaryHeight));controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,0,1);
+            }
+            layoutMode=mode;
+        } finally {controlColumns.ResumeLayout(true);body.ResumeLayout(true);arrangingControls=false;}
     }
     void WireEvents()
     {
         timer.Tick += delegate { timer.Stop(); RenderPreviews(); };
+        gpu.CheckedChanged += delegate { QueueRender(); };
         hueRange.SelectedIndexChanged += delegate { SwitchHueRange(); };
         hueShift.ValueChanged += delegate { StoreHue(); }; hueSat.ValueChanged += delegate { StoreHue(); };hueLight.ValueChanged += delegate { StoreHue(); };
         hueOverlap.ValueChanged += delegate { QueueRender(); };
         strength.Enabled=false;
-        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure}) s.ValueChanged += delegate { QueueRender(); };
+        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure,temperature,highlights,shadows,vibrance,hdr,sharpness}) s.ValueChanged += delegate { QueueRender(); };
         black.ValueChanged += delegate { if(black.Value>=white.Value)white.Value=black.Value+1;QueueRender(); };
         white.ValueChanged += delegate { if(white.Value<=black.Value)black.Value=white.Value-1;QueueRender(); };
         curve.CurveChanged += delegate { QueueRender(); };
-        before.CheckedChanged += delegate { largeCache.Clear();timer.Stop();RenderPreviews(); };
+        before.CheckedChanged += delegate { if(updating||closed)return;InvalidateLargePreview();timer.Stop();RenderPreviews(); };
         previous.Click += delegate { if(page>0){page--;LoadPage();} };
         next.Click += delegate { if((page+1)*9<paths.Count){page++;LoadPage();} };
     }
@@ -3732,8 +4297,9 @@ sealed class SakiPhotoEditorForm : Form
     }
     SakiPhotoSettings Snapshot()
     {
-        return new SakiPhotoSettings { Preset=selectedPreset,Lut=selectedLut,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
+        return new SakiPhotoSettings { Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
             Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=curve.Snapshot(),
+            Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,
             Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
     }
     void SetPreset(SakiPhotoPreset p,SakiCube lut)
@@ -3745,18 +4311,20 @@ sealed class SakiPhotoEditorForm : Form
     {
         updating=true;
         try { SetPreset(null,null);strength.Value=100;black.Value=0;white.Value=255;gamma.Value=10;brightness.Value=contrast.Value=saturation.Value=exposure.Value=0;curve.ResetAll();
+            temperature.Value=highlights.Value=shadows.Value=vibrance.Value=hdr.Value=sharpness.Value=0;
             Array.Clear(hueValues,0,7);Array.Clear(hueSatValues,0,7);Array.Clear(hueLightValues,0,7);hueRange.SelectedIndex=0;hueRangeIndex=0;hueShift.Value=hueSat.Value=hueLight.Value=hueOverlap.Value=0; }
         finally { updating=false; }
         QueueRender();
     }
-    void QueueRender() { if(updating||closed)return;largeCache.Clear();timer.Stop();timer.Start(); }
+    void InvalidateLargePreview() { previewRevision++;largeCache.Clear(); }
+    void QueueRender() { if(updating||closed)return;InvalidateLargePreview();timer.Stop();timer.Start(); }
     string ImageKey(string path){return path+"|"+File.GetLastWriteTimeUtc(path).Ticks;}
     void ClearTile(int i)
     {
         Image old=views[i].Image; views[i].Image=null; if(old!=null)old.Dispose();
         if(originals[i]!=null){originals[i].Dispose();originals[i]=null;}
     }
-    void LoadPage()
+    void LoadPage(int preferredTile=-1)
     {
         timer.Stop(); UseWaitCursor=true;activeTile=-1;
         try {
@@ -3767,15 +4335,21 @@ sealed class SakiPhotoEditorForm : Form
                 try { originals[i]=thumbCache.Get(ImageKey(path),delegate {return Program.SakiPhotoThumbnail(path,420);});if(activeTile<0)activeTile=i; }
                 catch(Exception ex){captions[i].Text="[!] "+Path.GetFileName(path);tips.SetToolTip(views[i],ex.Message);tips.SetToolTip(captions[i],ex.Message);}
             }
+            if(preferredTile>=0&&preferredTile<9)activeTile=preferredTile;
             int last=Math.Min(paths.Count,(page+1)*9);
             pageLabel.Text=(page*9+1)+"-"+last+" / "+paths.Count;previous.Enabled=page>0;next.Enabled=last<paths.Count;
             UpdateSelection(); RenderPreviews();
         } finally {UseWaitCursor=false;}
     }
+    bool SelectTile(int index)
+    {
+        if(originals[index]==null)return false;
+        activeTile=index;UpdateSelection();RefreshLargePreview();return true;
+    }
     void UpdateSelection()
     {
         for(int i=0;i<9;i++) {captions[i].BackColor=i==activeTile?Color.FromArgb(244,222,231):Color.White;captions[i].ForeColor=i==activeTile?Color.FromArgb(112,26,58):Color.DimGray;}
-        selectionLabel.Text=activeTile<0?"No preview available on this page.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click photo to enlarge; caption to select.";
+        selectionLabel.Text=activeTile<0?"No preview available on this page.":originals[activeTile]==null?"Selected photo could not be decoded.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click to select; double-click photo to enlarge.";
     }
     void RenderPreviews()
     {
@@ -3786,74 +4360,186 @@ sealed class SakiPhotoEditorForm : Form
             try { Bitmap result=engine==null?new Bitmap(originals[i]):engine.Render(originals[i]); Image old=views[i].Image;views[i].Image=result;if(old!=null)old.Dispose(); }
             catch(Exception ex) { tips.SetToolTip(views[i],ex.Message);selectionLabel.Text="Preview error: "+ex.Message; }
         }
+        if(engine!=null&&engine.Backend!=null){
+            gpu.Text=gpu.Checked?(engine.Backend=="GPU"?"GPU active":"GPU (Auto)"):"CPU only";
+            tips.SetToolTip(gpu,engine.BackendDetail+". Small previews may use CPU; uncheck to disable GPU.");
+        } else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";}
+        RefreshLargePreview();
     }
     void BrowsePresets()
     {
-        if(activeTile<0){MessageBox.Show(this,"Select a readable preview image first.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
-        using(SakiPhotoPresetForm gallery=new SakiPhotoPresetForm(originals[activeTile],Snapshot(),importedLuts)) {
-            if(gallery.ShowDialog(this)==DialogResult.OK) { SetPreset(gallery.SelectedPreset,gallery.SelectedLut);if(strength.Enabled&&strength.Value==0)strength.Value=100;before.Checked=false;QueueRender(); }
+        if(activeTile<0||originals[activeTile]==null){MessageBox.Show(this,"Select a readable preview image first.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        SakiPhotoSettings original=Snapshot();
+        int originalStrength=strength.Value;
+        bool originalBefore=before.Checked;
+        using(SakiPhotoPresetForm gallery=new SakiPhotoPresetForm(originals[activeTile],original,importedLuts)) {
+            gallery.PresetChanged += PreviewPreset;
+            if(gallery.ShowDialog(this)!=DialogResult.OK) {
+                updating=true;
+                try {SetPreset(original.Preset,original.Lut);strength.Value=originalStrength;before.Checked=originalBefore;}
+                finally {updating=false;}
+                QueueRender();
+            }
         }
+    }
+    void PreviewPreset(SakiPhotoPreset p,SakiCube lut)
+    {
+        updating=true;
+        try {SetPreset(p,lut);if(strength.Enabled&&strength.Value==0)strength.Value=100;before.Checked=false;}
+        finally {updating=false;}
+        QueueRender();
     }
     void OpenLargePreview()
     {
         if(timer.Enabled){timer.Stop();RenderPreviews();}
-        SakiPhotoEngine engine=before.Checked?null:new SakiPhotoEngine(Snapshot());
-        int initial=page*9+activeTile;
-        using(Form full=new Form {FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.Manual,Bounds=Screen.FromControl(this).Bounds,BackColor=Color.Black,KeyPreview=true})
-        using(PictureBox photo=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.Black})
+        if(largePreview==null||largePreview.IsDisposed)
         {
-            Label label=new Label {Dock=DockStyle.Bottom,Height=28,ForeColor=Color.White,BackColor=Color.FromArgb(25,25,25),TextAlign=ContentAlignment.MiddleCenter};
-            full.Controls.Add(photo);full.Controls.Add(label);
-            int index=initial,loading=-1,direction=1;int maxSide=Math.Max(full.Width,full.Height);bool finished=false;
-            var worker=new System.ComponentModel.BackgroundWorker();
-            Func<int,string> key=delegate(int k){return ImageKey(paths[k])+"|"+maxSide;};
-            Action<Bitmap> show=delegate(Bitmap b){Image old=photo.Image;photo.Image=b;if(old!=null)old.Dispose();};
-            Action<string> caption=delegate(string extra){label.Text=(index+1)+" / "+paths.Count+"  |  "+Path.GetFileName(paths[index])+"   |   ← / → Navigate   ·   Esc / Click: close"+extra;};
-            worker.DoWork += delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
-                string path=(string)e.Argument;
-                using(Bitmap source=Program.SakiPhotoThumbnail(path,maxSide))e.Result=engine==null?new Bitmap(source):engine.Render(source);
-            };
-            string loadingKey=null;
-            Action<int> request=delegate(int k){if(finished||worker.IsBusy||k<0||k>=paths.Count)return;loading=k;loadingKey=key(k);worker.RunWorkerAsync(paths[k]);};
-            Action prefetch=delegate {
-                int k=index+direction;if(k<0||k>=paths.Count||worker.IsBusy)return;
-                using(Bitmap cached=largeCache.TryGet(key(k))){if(cached==null)request(k);}
-            };
-            Action load=delegate {
-                Bitmap cached=largeCache.TryGet(key(index));
-                if(cached!=null){show(cached);caption("");prefetch();return;}
-                Bitmap quick=null;int local=index-page*9;
-                if(local>=0&&local<9&&views[local].Image!=null)quick=new Bitmap(views[local].Image);
-                else {using(Bitmap thumb=thumbCache.TryGet(ImageKey(paths[index])))if(thumb!=null)quick=engine==null?new Bitmap(thumb):engine.Render(thumb);}
-                show(quick);caption("  |  Loading full preview...");request(index);
-            };
-            worker.RunWorkerCompleted += delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
-                Bitmap result=e.Error==null&&!e.Cancelled?e.Result as Bitmap:null;int done=loading;string doneKey=loadingKey;loading=-1;
-                if(finished){if(result!=null)result.Dispose();worker.Dispose();return;}
-                if(result!=null){
-                    largeCache.Store(doneKey,new Bitmap(result));
-                    if(done==index){show(result);caption("");prefetch();return;}
-                    result.Dispose();
-                }
-                if(done!=index){
-                    Bitmap cached=largeCache.TryGet(key(index));
-                    if(cached!=null){show(cached);caption("");}
-                    else request(index);
-                } else if(e.Error!=null)caption("  |  "+e.Error.Message);
-            };
-            full.KeyDown += delegate(object sender,KeyEventArgs e){
-                if(e.KeyCode==Keys.Escape){full.Close();return;}
-                int delta=e.KeyCode==Keys.Right?1:e.KeyCode==Keys.Left?-1:0;int nextIndex=index+delta;
-                if(delta!=0&&nextIndex>=0&&nextIndex<paths.Count){direction=delta;index=nextIndex;load();}e.Handled=true;
-            };
-            photo.Click += delegate {full.Close();}; full.Shown += delegate {load();};
-            try {full.ShowDialog(this);}finally{finished=true;if(!worker.IsBusy)worker.Dispose();show(null);}
-            int targetPage=index/9;if(targetPage!=page){page=targetPage;LoadPage();}activeTile=originals[index%9]!=null?index%9:activeTile;UpdateSelection();
+            Rectangle work=Screen.FromControl(this).WorkingArea;
+            Rectangle bounds=Rectangle.Intersect(previewGrid.RectangleToScreen(previewGrid.ClientRectangle),work);
+            bounds.Inflate(-5,-5);
+            largePreview=new SakiPhotoLargePreview(paths,largeCache,Math.Max(work.Width,work.Height),SelectLargePreviewIndex);
+            largePreview.Bounds=bounds;
+            largePreview.FormClosed += delegate { largePreview=null; };
+            largePreview.Show(this); // Owned, modeless: the editor controls stay enabled.
         }
+        RefreshLargePreview();
+        largePreview.Activate();
+    }
+    void RefreshLargePreview()
+    {
+        if(closed||timer.Enabled||largePreview==null||largePreview.IsDisposed)return;
+        if(activeTile<0){largePreview.Close();return;}
+        int index=page*9+activeTile;
+        if(!largePreview.NeedsPreview(index,previewRevision))return;
+        SakiPhotoEngine engine=before.Checked?null:new SakiPhotoEngine(Snapshot());
+        Bitmap quick=views[activeTile].Image==null?null:new Bitmap(views[activeTile].Image);
+        largePreview.SetPreview(index,previewRevision,engine,quick);
+    }
+    void SelectLargePreviewIndex(int index)
+    {
+        if(closed||index<0||index>=paths.Count)return;
+        if(index/9!=page){page=index/9;LoadPage(index%9);return;}
+        activeTile=index%9;UpdateSelection();
+        if(timer.Enabled){timer.Stop();RenderPreviews();}
+        else RefreshLargePreview();
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing&&!closed){closed=true;timer.Stop();timer.Dispose();for(int i=0;i<9;i++)if(views[i]!=null)ClearTile(i);thumbCache.Dispose();largeCache.Dispose();if(cinemaLogo!=null)cinemaLogo.Dispose();tips.Dispose();}
+        if(disposing&&!closed){closed=true;if(largePreview!=null&&!largePreview.IsDisposed)largePreview.Close();timer.Stop();timer.Dispose();for(int i=0;i<9;i++)if(views[i]!=null)ClearTile(i);thumbCache.Dispose();largeCache.Dispose();if(cinemaLogo!=null)cinemaLogo.Dispose();tips.Dispose();}
+        base.Dispose(disposing);
+    }
+}
+
+// A single owned, modeless photo window. Only the UI thread touches the cache.
+sealed class SakiPhotoLargePreview : Form
+{
+    readonly List<string> paths;
+    readonly SakiPreviewCache cache;
+    readonly int maxSide;
+    readonly Action<int> selectIndex;
+    readonly PictureBox photo=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.Black};
+    readonly Label label=new Label {Dock=DockStyle.Fill,ForeColor=Color.White,BackColor=Color.FromArgb(25,25,25),TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
+    readonly Button previous=new Button {Text="<",Dock=DockStyle.Left,Width=38};
+    readonly Button next=new Button {Text=">",Dock=DockStyle.Right,Width=38};
+    readonly System.ComponentModel.BackgroundWorker worker=new System.ComponentModel.BackgroundWorker();
+    int index=-1,revision=-1,direction=1;
+    bool finished;
+    SakiPhotoEngine engine;
+    PreviewRequest loading;
+
+    sealed class PreviewRequest
+    {
+        internal int Index,Revision;
+        internal string Key,Path;
+        internal SakiPhotoEngine Engine;
+    }
+    internal SakiPhotoLargePreview(List<string> files,SakiPreviewCache images,int resolution,Action<int> navigate)
+    {
+        paths=files;cache=images;maxSide=resolution;selectIndex=navigate;
+        Text="Absolute CINEMA! | Photo preview";
+        FormBorderStyle=FormBorderStyle.SizableToolWindow;
+        StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;
+        MaximizeBox=false;MinimizeBox=false;KeyPreview=true;
+        MinimumSize=new Size(180,160);BackColor=Color.Black;
+        Panel footer=new Panel {Dock=DockStyle.Bottom,Height=30,BackColor=Color.FromArgb(25,25,25)};
+        footer.Controls.Add(label);footer.Controls.Add(previous);footer.Controls.Add(next);
+        Controls.Add(photo);Controls.Add(footer);
+        previous.Click += delegate { Navigate(-1); };
+        next.Click += delegate { Navigate(1); };
+        photo.Click += delegate { Close(); };
+        worker.DoWork += RenderImage;
+        worker.RunWorkerCompleted += ImageReady;
+    }
+    internal bool NeedsPreview(int selected,int version)
+    { return !finished&&(selected!=index||version!=revision); }
+    internal void SetPreview(int selected,int version,SakiPhotoEngine snapshot,Bitmap quick)
+    {
+        if(finished){if(quick!=null)quick.Dispose();return;}
+        if(index>=0&&selected!=index)direction=selected>index?1:-1;
+        index=selected;revision=version;engine=snapshot;
+        previous.Enabled=index>0;next.Enabled=index+1<paths.Count;
+        Bitmap cached=cache.TryGet(Key(index));
+        if(cached!=null){if(quick!=null)quick.Dispose();ShowImage(cached);Caption("");Prefetch();return;}
+        ShowImage(quick);Caption("Loading preview...");Request(index);
+    }
+    string Key(int k)
+    { return paths[k]+"|"+File.GetLastWriteTimeUtc(paths[k]).Ticks+"|"+maxSide+"|"+revision; }
+    void Caption(string extra)
+    {
+        Text="Absolute CINEMA! | "+Path.GetFileName(paths[index]);
+        label.Text=(index+1)+" / "+paths.Count+(extra.Length==0?"  |  Esc / Click: close":"  |  "+extra);
+    }
+    void ShowImage(Bitmap bitmap)
+    { Image old=photo.Image;photo.Image=bitmap;if(old!=null)old.Dispose(); }
+    void Navigate(int delta)
+    { int target=index+delta;if(target>=0&&target<paths.Count)selectIndex(target); }
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
+    {
+        if(keyData==Keys.Escape){Close();return true;}
+        if(keyData==Keys.Left){Navigate(-1);return true;}
+        if(keyData==Keys.Right){Navigate(1);return true;}
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
+    void Request(int k)
+    {
+        if(finished||worker.IsBusy||k<0||k>=paths.Count)return;
+        loading=new PreviewRequest {Index=k,Revision=revision,Key=Key(k),Path=paths[k],Engine=engine};
+        worker.RunWorkerAsync(loading);
+    }
+    void Prefetch()
+    {
+        int k=index+direction;
+        if(finished||worker.IsBusy||k<0||k>=paths.Count)return;
+        using(Bitmap cached=cache.TryGet(Key(k)))if(cached==null)Request(k);
+    }
+    void RenderImage(object sender,System.ComponentModel.DoWorkEventArgs e)
+    {
+        PreviewRequest request=(PreviewRequest)e.Argument;
+        using(Bitmap source=Program.SakiPhotoThumbnail(request.Path,maxSide))
+            e.Result=request.Engine==null?new Bitmap(source):request.Engine.Render(source);
+    }
+    void ImageReady(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e)
+    {
+        Bitmap result=e.Error==null&&!e.Cancelled?e.Result as Bitmap:null;
+        PreviewRequest done=loading;loading=null;
+        if(finished){if(result!=null)result.Dispose();worker.Dispose();return;}
+        if(done.Revision==revision&&result!=null)
+        {
+            cache.Store(done.Key,new Bitmap(result));
+            if(done.Index==index){ShowImage(result);Caption("");Prefetch();return;}
+        }
+        if(result!=null)result.Dispose();
+        if(done.Revision!=revision||done.Index!=index)
+        {
+            Bitmap cached=cache.TryGet(Key(index));
+            if(cached!=null){ShowImage(cached);Caption("");}
+            else Request(index);
+        }
+        else if(e.Error!=null)Caption(e.Error.Message);
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing&&!finished){finished=true;ShowImage(null);if(!worker.IsBusy)worker.Dispose();}
         base.Dispose(disposing);
     }
 }
@@ -3868,11 +4554,13 @@ sealed class SakiPhotoPresetForm : Form
     readonly TabControl tabs=new TabControl {Dock=DockStyle.Fill};
     readonly bool[] built=new bool[4];
     FlowLayoutPanel lutFlow;
+    readonly Label selectedLook=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
+    internal event Action<SakiPhotoPreset,SakiCube> PresetChanged;
     internal SakiPhotoPreset SelectedPreset {get;private set;}
     internal SakiCube SelectedLut {get;private set;}
     internal SakiPhotoPresetForm(Bitmap original,SakiPhotoSettings current,List<SakiCube> imported)
     {
-        settings=current;luts=imported;
+        settings=current;luts=imported;SelectedPreset=current.Preset;SelectedLut=current.Lut;
         sample=new Bitmap(original,new Size(Math.Max(1,(int)(original.Width*150.0/Math.Max(original.Width,original.Height))),Math.Max(1,(int)(original.Height*150.0/Math.Max(original.Width,original.Height)))));
         Text="SAKI | PhotoGRAM/Absolute CINEMA!";StartPosition=FormStartPosition.CenterParent;BackColor=Color.White;Font=new Font("Segoe UI",9f);AutoScaleMode=AutoScaleMode.Font;
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;ClientSize=new Size(Math.Min(1040,work.Width-60),Math.Min(700,work.Height-90));MinimumSize=new Size(540,360);
@@ -3880,8 +4568,10 @@ sealed class SakiPhotoPresetForm : Form
         Panel footer=new Panel {Dock=DockStyle.Bottom,Height=42,Padding=new Padding(6)};
         Button none=new Button {Text="None / Original",Dock=DockStyle.Left,Width=145};none.Click += delegate {Choose(null,null);};
         Button cancel=new Button {Text="Cancel",Dock=DockStyle.Right,Width=90,DialogResult=DialogResult.Cancel};CancelButton=cancel;
-        Label info=new Label {Text="Click a look to apply it to the whole batch.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter};
-        footer.Controls.Add(info);footer.Controls.Add(none);footer.Controls.Add(cancel);Controls.Add(tabs);Controls.Add(footer);
+        Button ok=new Button {Text="OK",Dock=DockStyle.Right,Width=90,DialogResult=DialogResult.OK,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+        ok.FlatAppearance.BorderSize=0;AcceptButton=ok;
+        UpdateSelectedLook();
+        footer.Controls.Add(selectedLook);footer.Controls.Add(none);footer.Controls.Add(ok);footer.Controls.Add(cancel);Controls.Add(tabs);Controls.Add(footer);
         int index=current.Lut!=null?3:Array.IndexOf(SakiPhotoPresets.Analog,current.Preset)>=0?2:Array.IndexOf(SakiPhotoPresets.Cinema,current.Preset)>=0?1:0;
         tabs.SelectedIndex=index;tabs.SelectedIndexChanged += delegate {BuildTab(tabs.SelectedIndex);};Shown += delegate {BuildTab(tabs.SelectedIndex);};
     }
@@ -3922,8 +4612,9 @@ sealed class SakiPhotoPresetForm : Form
     void AddTile(FlowLayoutPanel flow,SakiPhotoPreset p,SakiCube lut)
     {
         string name=p!=null?p.Name:lut.Name;
-        SakiPhotoSettings recipe=new SakiPhotoSettings {Preset=p,Lut=lut,Strength=settings.Strength>0?settings.Strength:1,Black=settings.Black,White=settings.White,Gamma=settings.Gamma,
+        SakiPhotoSettings recipe=new SakiPhotoSettings {Preset=p,Lut=lut,UseGpu=settings.UseGpu,Strength=settings.Strength>0?settings.Strength:1,Black=settings.Black,White=settings.White,Gamma=settings.Gamma,
             Brightness=settings.Brightness,Contrast=settings.Contrast,Saturation=settings.Saturation,Exposure=settings.Exposure,Curves=settings.Curves,
+            Temperature=settings.Temperature,Highlights=settings.Highlights,Shadows=settings.Shadows,Vibrance=settings.Vibrance,Hdr=settings.Hdr,Sharpness=settings.Sharpness,
             Hue=settings.Hue,HueSat=settings.HueSat,HueLight=settings.HueLight,HueOverlap=settings.HueOverlap};
         Bitmap rendered=new SakiPhotoEngine(recipe).Render(sample);
         Panel tile=new Panel {Width=166,Height=165,Margin=new Padding(5),BorderStyle=BorderStyle.FixedSingle,Cursor=Cursors.Hand};
@@ -3934,7 +4625,17 @@ sealed class SakiPhotoPresetForm : Form
         photo.Click += delegate {Choose(p,lut);};label.Click += delegate {Choose(p,lut);};tile.Click += delegate {Choose(p,lut);};
         tile.Controls.Add(photo);tile.Controls.Add(label);flow.Controls.Add(tile);
     }
-    void Choose(SakiPhotoPreset p,SakiCube lut){SelectedPreset=p;SelectedLut=lut;DialogResult=DialogResult.OK;Close();}
+    void UpdateSelectedLook()
+    {
+        string name=SelectedPreset!=null?SelectedPreset.Name:SelectedLut!=null?SelectedLut.Name:"None / Original";
+        selectedLook.Text="Selected: "+name+" | OK to confirm";
+    }
+    void Choose(SakiPhotoPreset p,SakiCube lut)
+    {
+        SelectedPreset=p;SelectedLut=lut;UpdateSelectedLook();
+        Action<SakiPhotoPreset,SakiCube> changed=PresetChanged;
+        if(changed!=null)changed(p,lut);
+    }
     protected override void Dispose(bool disposing){if(disposing){foreach(PictureBox p in pictures){Image img=p.Image;p.Image=null;if(img!=null)img.Dispose();}pictures.Clear();sample.Dispose();galleryTips.Dispose();}base.Dispose(disposing);}
 }
 
@@ -3955,6 +4656,16 @@ sealed class SakiCube
                 int k=Math.Min(size-2,(int)x);low[c][i]=k;fraction[c][i]=(float)(x-k);
             }
         }
+    }
+    // The GPU receives the same quantized domain indices/fractions as the CPU.
+    internal float[] ExportGpu(int[] p,float[] f)
+    {
+        p[2330]=is3D?3:1;p[2331]=size;
+        for(int c=0;c<3;c++){
+            Array.Copy(low[c],0,p,1536+c*256,256);
+            Array.Copy(fraction[c],0,f,2+c*256,256);
+        }
+        return data;
     }
     static double Parse(string value)
     {
@@ -4021,6 +4732,15 @@ sealed class SakiHue
     {
         hue=(int[])s.Hue.Clone();sat=(int[])s.HueSat.Clone();light=(int[])s.HueLight.Clone();overlap=s.HueOverlap;
         for(int i=0;i<7;i++)if(hue[i]!=0||sat[i]!=0||light[i]!=0)active=true;
+    }
+    internal bool RequiresExactRange
+    {
+        get {if(overlap!=0)return false;for(int i=1;i<7;i++)if(hue[i]!=0||sat[i]!=0||light[i]!=0)return true;return false;}
+    }
+    internal void ExportGpu(int[] p)
+    {
+        Array.Copy(hue,0,p,2304,7);Array.Copy(sat,0,p,2311,7);Array.Copy(light,0,p,2318,7);
+        p[2332]=active?1:0;p[2333]=overlap;
     }
     static double Clamp(double x){return Math.Max(0,Math.Min(1,x));}
     static double Wrap(double x){return x-Math.Floor(x);}
