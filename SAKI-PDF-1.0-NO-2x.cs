@@ -1144,12 +1144,83 @@ class Program
             Font = new Font("Segoe UI", 9f), AutoScaleMode = AutoScaleMode.Font
         })
         {
-            Label lblMode = new Label { Text = "Mode:", Left = 16, Top = 20, Width = 110 };
-            ComboBox mode = new ComboBox { Left = 130, Top = 16, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
+            PixelArtDialogControls controls = new PixelArtDialogControls(form);
+            Image source = null;
+            // A failed first preview does not prevent processing the rest of the batch.
+            try { source = CarregarImagem(arquivos[0]); controls.before.Image = PixelArtPreview(source, 268, 148, false); }
+            catch (Exception ex) { controls.lblBefore.Text = "Preview unavailable"; controls.info.Text = ex.Message; }
+            Action update = controls.WirePreview(source, arquivos.Count);
+            bool accepted;
+            try { update(); accepted = form.ShowDialog() == DialogResult.OK; }
+            finally {
+                if (controls.before.Image != null) { controls.before.Image.Dispose(); controls.before.Image = null; }
+                if (controls.after.Image != null) { controls.after.Image.Dispose(); controls.after.Image = null; }
+                if (source != null) source.Dispose();
+            }
+            if (!accepted) return;
+            bool convertMode = controls.mode.SelectedIndex == 0;
+            bool rotateMode = controls.mode.SelectedIndex == 2;
+            int rotationAngle = (int)controls.angle.Value;
+            bool useRotSprite = controls.algorithm.SelectedIndex == 0;
+            int longest = (int)controls.size.Value;
+            int conversionStyle = controls.style.SelectedIndex;
+            int factor = controls.factors[controls.scale.SelectedIndex];
+            int maxColors = convertMode ? controls.colorLimits[controls.palette.SelectedIndex] : 0;
+            bool useDither = maxColors > 0 && controls.dither.SelectedIndex == 1;
+            form.Hide();
+            ExecutarPixelArt(arquivos, new PixelArtBatchSettings {
+                convertMode = convertMode,
+                rotateMode = rotateMode,
+                rotationAngle = rotationAngle,
+                useRotSprite = useRotSprite,
+                longest = longest,
+                conversionStyle = conversionStyle,
+                factor = factor,
+                maxColors = maxColors,
+                useDither = useDither,
+            });
+        }
+    }
+
+    sealed class PixelArtDialogControls
+    {
+        internal readonly Label lblMode;
+        internal readonly ComboBox mode;
+        internal readonly Label lblPreset;
+        internal readonly ComboBox preset;
+        internal readonly int[,] presets;
+        internal readonly Label lblSize;
+        internal readonly NumericUpDown size;
+        internal readonly Label lblScale;
+        internal readonly ComboBox scale;
+        internal readonly Label lblPalette;
+        internal readonly ComboBox palette;
+        internal readonly int[] colorLimits;
+        internal readonly Label lblDither;
+        internal readonly ComboBox dither;
+        internal readonly Label lblAngle;
+        internal readonly NumericUpDown angle;
+        internal readonly Label lblAlgorithm;
+        internal readonly ComboBox algorithm;
+        internal readonly Label lblStyle;
+        internal readonly ComboBox style;
+        internal readonly Label lblBefore;
+        internal readonly Label lblAfter;
+        internal readonly PictureBox before;
+        internal readonly PictureBox after;
+        internal readonly Label info;
+        internal readonly Button ok;
+        internal readonly Button cancel;
+        internal readonly int[] factors;
+
+        internal PixelArtDialogControls(Form form)
+        {
+            lblMode = new Label { Text = "Mode:", Left = 16, Top = 20, Width = 110 };
+            mode = new ComboBox { Left = 130, Top = 16, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
             mode.Items.AddRange(new string[] { "Convert to Pixel Art", "Upscale existing Pixel Art (Nearest Neighbor)", "Rotate Pixel Art" });
             mode.SelectedIndex = 0;
-            Label lblPreset = new Label { Text = "Template:", Left = 16, Top = 57, Width = 110 };
-            ComboBox preset = new ComboBox { Left = 130, Top = 53, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
+            lblPreset = new Label { Text = "Template:", Left = 16, Top = 57, Width = 110 };
+            preset = new ComboBox { Left = 130, Top = 53, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
             preset.Items.AddRange(new string[] {
                 "Custom", "Character Small (32 px)", "Character Medium (64 px)",
                 "Character Portrait (96 px)", "Scene Retro (160 px)",
@@ -1160,105 +1231,54 @@ class Program
             });
             preset.SelectedIndex = 0;
             // Longest side, palette size, integer scale, conversion index.
-            int[,] presets = {
+            presets = new int[,] {
                 { 32,  16, 8, 0 }, { 64,  32, 6, 0 }, { 96,  64, 6, 0 },
                 { 160, 32, 8, 3 }, { 320,128, 6, 3 }, { 480,256, 4, 3 }, { 640,256, 3, 3 },
                 { 320,128, 6, 3 }, { 384,128, 5, 3 }, { 384,128, 5, 3 },
                 { 16,  16,16, 1 }, { 32,  32, 8, 1 },
                 { 384,128, 3, 5 }
             };
-            Label lblSize = new Label { Text = "Longest side (px):", Left = 16, Top = 94, Width = 112 };
-            NumericUpDown size = new NumericUpDown { Left = 130, Top = 90, Width = 105, Minimum = 8, Maximum = 640, Value = 96 };
-            Label lblScale = new Label { Text = "Output scale:", Left = 267, Top = 94, Width = 110 };
-            ComboBox scale = new ComboBox { Left = 380, Top = 90, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
+            lblSize = new Label { Text = "Longest side (px):", Left = 16, Top = 94, Width = 112 };
+            size = new NumericUpDown { Left = 130, Top = 90, Width = 105, Minimum = 8, Maximum = 640, Value = 96 };
+            lblScale = new Label { Text = "Output scale:", Left = 267, Top = 94, Width = 110 };
+            scale = new ComboBox { Left = 380, Top = 90, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
             scale.Items.AddRange(new string[] { "1x (native size)", "2x", "3x", "4x", "5x", "6x", "8x", "16x" });
             scale.SelectedIndex = 3;
-            Label lblPalette = new Label { Text = "Color palette:", Left = 16, Top = 131, Width = 110 };
-            ComboBox palette = new ComboBox { Left = 130, Top = 127, Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
+            lblPalette = new Label { Text = "Color palette:", Left = 16, Top = 131, Width = 110 };
+            palette = new ComboBox { Left = 130, Top = 127, Width = 130, DropDownStyle = ComboBoxStyle.DropDownList };
             palette.Items.AddRange(new string[] { "Original colors", "4 colors", "8 colors", "16 colors", "32 colors", "64 colors", "128 colors", "256 colors" });
             palette.SelectedIndex = 5;
-            int[] colorLimits = { 0, 4, 8, 16, 32, 64, 128, 256 };
-            Label lblDither = new Label { Text = "Dithering:", Left = 267, Top = 131, Width = 110 };
-            ComboBox dither = new ComboBox { Left = 380, Top = 127, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
+            colorLimits = new int[] { 0, 4, 8, 16, 32, 64, 128, 256 };
+            lblDither = new Label { Text = "Dithering:", Left = 267, Top = 131, Width = 110 };
+            dither = new ComboBox { Left = 380, Top = 127, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
             dither.Items.AddRange(new string[] { "None", "Floyd-Steinberg" });
             dither.SelectedIndex = 0;
-            Label lblAngle = new Label { Text = "Angle (degrees):", Left = 16, Top = 168, Width = 110 };
-            NumericUpDown angle = new NumericUpDown { Left = 130, Top = 164, Width = 130, Minimum = -180, Maximum = 180, Value = 45 };
-            Label lblAlgorithm = new Label { Text = "Rotation:", Left = 267, Top = 168, Width = 110 };
-            ComboBox algorithm = new ComboBox { Left = 380, Top = 164, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
+            lblAngle = new Label { Text = "Angle (degrees):", Left = 16, Top = 168, Width = 110 };
+            angle = new NumericUpDown { Left = 130, Top = 164, Width = 130, Minimum = -180, Maximum = 180, Value = 45 };
+            lblAlgorithm = new Label { Text = "Rotation:", Left = 267, Top = 168, Width = 110 };
+            algorithm = new ComboBox { Left = 380, Top = 164, Width = 190, DropDownStyle = ComboBoxStyle.DropDownList };
             algorithm.Items.AddRange(new string[] { "RotSprite (8x Scale2x)", "Nearest Neighbor" });
             algorithm.SelectedIndex = 0;
-            Label lblStyle = new Label { Text = "Conversion:", Left = 16, Top = 203, Width = 110 };
-            ComboBox style = new ComboBox { Left = 130, Top = 199, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
+            lblStyle = new Label { Text = "Conversion:", Left = 16, Top = 203, Width = 110 };
+            style = new ComboBox { Left = 130, Top = 199, Width = 440, DropDownStyle = ComboBoxStyle.DropDownList };
             style.Items.AddRange(new string[] { "Crisp sprites (preserve dark outlines)", "Crisp colors (dominant color)", "Classic (bicubic)", "Scenic Pixel Art (adaptive palette)", "Lineless Pixel Art (color regions)", "Lineless Geometry V3 (square corners)" });
             style.SelectedIndex = 0;
-            Label lblBefore = new Label { Text = "Original (first selected image)", Left = 16, Top = 255, Width = 270 };
-            Label lblAfter = new Label { Text = "Pixel Art preview", Left = 304, Top = 255, Width = 266 };
-            PictureBox before = new PictureBox { Left = 16, Top = 276, Width = 270, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
-            PictureBox after = new PictureBox { Left = 304, Top = 276, Width = 266, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
-            Label info = new Label { Text = "New PNG files. Originals are kept.", Left = 16, Top = 434, Width = 558, Height = 52 };
-            Button ok = new Button { Text = "Execute", Left = 462, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.OK };
-            Button cancel = new Button { Text = "Cancel", Left = 346, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.Cancel };
+            lblBefore = new Label { Text = "Original (first selected image)", Left = 16, Top = 255, Width = 270 };
+            lblAfter = new Label { Text = "Pixel Art preview", Left = 304, Top = 255, Width = 266 };
+            before = new PictureBox { Left = 16, Top = 276, Width = 270, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
+            after = new PictureBox { Left = 304, Top = 276, Width = 266, Height = 150, BorderStyle = BorderStyle.FixedSingle, BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage };
+            info = new Label { Text = "New PNG files. Originals are kept.", Left = 16, Top = 434, Width = 558, Height = 52 };
+            ok = new Button { Text = "Execute", Left = 462, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.OK };
+            cancel = new Button { Text = "Cancel", Left = 346, Top = 491, Width = 108, Height = 29, DialogResult = DialogResult.Cancel };
             form.Controls.AddRange(new Control[] { lblMode, mode, lblPreset, preset, lblSize, size, lblScale, scale, lblPalette, palette, lblDither, dither, lblAngle, angle, lblAlgorithm, algorithm, lblStyle, style, lblBefore, lblAfter, before, after, info, ok, cancel });
             form.AcceptButton = ok;
             form.CancelButton = cancel;
-            int[] factors = { 1, 2, 3, 4, 5, 6, 8, 16 };
-            Image source = null;
-            // A failed first preview does not prevent processing the rest of the batch.
-            try { source = CarregarImagem(arquivos[0]); before.Image = PixelArtPreview(source, 268, 148, false); }
-            catch (Exception ex) { lblBefore.Text = "Preview unavailable"; info.Text = ex.Message; }
+            factors = new int[] { 1, 2, 3, 4, 5, 6, 8, 16 };
+        }
+        internal Action WirePreview(Image source, int batchCount)
+        {
             bool applyingPreset = false;
-            Action update = delegate {
-                if (applyingPreset) return;
-                bool convert = mode.SelectedIndex == 0;
-                bool rotate = mode.SelectedIndex == 2;
-                angle.Enabled = lblAngle.Enabled = algorithm.Enabled = lblAlgorithm.Enabled = rotate;
-                preset.Enabled = lblPreset.Enabled = convert;
-                size.Enabled = lblSize.Enabled = convert;
-                style.Enabled = lblStyle.Enabled = convert;
-                palette.Enabled = lblPalette.Enabled = convert;
-                dither.Enabled = lblDither.Enabled = convert && colorLimits[palette.SelectedIndex] > 0;
-                if (source == null) return;
-                Image old = after.Image;
-                after.Image = null;
-                if (old != null) old.Dispose();
-                try {
-                    int w, h;
-                    if (rotate)
-                        PixelArtRotationDimensions(new Size(source.Width, source.Height), (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
-                    else
-                        PixelArtDimensions(source, convert, (int)size.Value, factors[scale.SelectedIndex], out w, out h);
-                    using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
-                        style.SelectedIndex, colorLimits[palette.SelectedIndex], dither.SelectedIndex == 1))
-                    {
-                        if (rotate)
-                        {
-                            using (Bitmap rotated = PixelArtRotate(grid, (int)angle.Value, algorithm.SelectedIndex == 0))
-                                after.Image = PixelArtPreview(rotated, 264, 148, true);
-                        }
-                        else after.Image = PixelArtPreview(grid, 264, 148, true);
-                    }
-                    lblAfter.Text = "Pixel Art preview - " + w + " x " + h + " px";
-                    info.Text = rotate
-                        ? "Positive angles rotate clockwise. Transparent canvas; originals are kept."
-                        : (convert && style.SelectedIndex == 3
-                            ? "Scenic: try 240-320 px, 64-128 colors. Bayer dithering is optional. Originals are kept."
-                            : (convert && style.SelectedIndex == 5
-                                ? "Lineless Geometry V3: strict geometry. Recommended: 384 px, 128 colors, 3x, no dithering. Originals are kept."
-                                : convert && style.SelectedIndex == 4
-                                ? "Lineless: reduces dark strokes, adds no outlines. Try 384-512 px, 128-256 colors. Originals are kept."
-                                : (convert && style.SelectedIndex != 2
-                                    ? "Hard pixel edges, binary transparency. Try 64-128 px, 32-64 colors, no dithering. Originals are kept."
-                                    : "New PNG files. Originals are kept.")));
-                    if (convert)
-                    {
-                        int nativeW, nativeH;
-                        PixelArtBaseSize(source, true, (int)size.Value, out nativeW, out nativeH);
-                        info.Text = "Native: " + nativeW + " x " + nativeH + " px. " + info.Text;
-                    }
-                    ok.Enabled = true;
-                } catch (Exception ex) { lblAfter.Text = "Preview unavailable"; info.Text = ex.Message; ok.Enabled = arquivos.Count > 1; }
-            };
+            Action update = delegate { if (!applyingPreset) UpdatePreview(source, batchCount); };
             // Rotation starts at native size; restore the previous resize scale on exit.
             int previousMode = mode.SelectedIndex, previousScale = scale.SelectedIndex;
             mode.SelectedIndexChanged += delegate {
@@ -1317,58 +1337,110 @@ class Program
             dither.SelectedIndexChanged += delegate { if (!changingDither) manualUpdate(); };
             angle.ValueChanged += delegate { update(); };
             algorithm.SelectedIndexChanged += delegate { update(); };
-            bool accepted;
-            try { update(); accepted = form.ShowDialog() == DialogResult.OK; }
-            finally {
-                if (before.Image != null) { before.Image.Dispose(); before.Image = null; }
-                if (after.Image != null) { after.Image.Dispose(); after.Image = null; }
-                if (source != null) source.Dispose();
-            }
-            if (!accepted) return;
-            bool convertMode = mode.SelectedIndex == 0;
-            bool rotateMode = mode.SelectedIndex == 2;
-            int rotationAngle = (int)angle.Value;
-            bool useRotSprite = algorithm.SelectedIndex == 0;
-            int longest = (int)size.Value;
-            int conversionStyle = style.SelectedIndex;
-            int factor = factors[scale.SelectedIndex];
-            int maxColors = convertMode ? colorLimits[palette.SelectedIndex] : 0;
-            bool useDither = maxColors > 0 && dither.SelectedIndex == 1;
-            form.Hide();
-            int count = 0;
-            List<string> errors = new List<string>();
-            foreach (string arq in arquivos)
-            {
-                string temporario = null;
-                try {
-                    using (Image img = CarregarImagem(arq))
-                    {
-                        int w, h;
-                        if (rotateMode)
-                            PixelArtRotationDimensions(new Size(img.Width, img.Height), rotationAngle, useRotSprite, factor, out w, out h);
-                        else
-                            PixelArtDimensions(img, convertMode, longest, factor, out w, out h);
-                        using (Bitmap grid = PixelArtBuildGrid(img, convertMode, longest, conversionStyle, maxColors, useDither))
-                        {
-                            using (Bitmap rotated = rotateMode ? PixelArtRotate(grid, rotationAngle, useRotSprite) : null)
-                            using (Bitmap result = PixelArtExactScale(rotated ?? grid, w, h))
-                            {
-                                string operation = rotateMode
-                                    ? (useRotSprite ? "_RotSprite_" : "_RotateNN_") + rotationAngle + "deg_"
-                                    : "_PixelArt_";
-                                string stem = Path.Combine(Path.GetDirectoryName(arq), Path.GetFileNameWithoutExtension(arq) + operation + w + "x" + h);
-                                GravarImagemVerificada(result, Path.GetDirectoryName(arq), ImageFormat.Png, ref temporario);
-                                MoverConversaoSemSobrescrever(temporario, stem + ".png");
-                                temporario = null;
-                            }
-                        }
-                        count++;
-                    }
-                } catch (Exception ex) { errors.Add(arq + ": " + ex.Message); }
-                finally { LimparTemporario(temporario, errors); }
-            }
-            MostrarRelatorioLote("SAKI | Pixel Art", count + " / " + arquivos.Count + " Pixel Art PNG file(s) created. Originals kept.", errors);
+            return update;
         }
+
+        void UpdatePreview(Image source, int batchCount)
+        {
+            bool convert = mode.SelectedIndex == 0;
+            bool rotate = mode.SelectedIndex == 2;
+            angle.Enabled = lblAngle.Enabled = algorithm.Enabled = lblAlgorithm.Enabled = rotate;
+            preset.Enabled = lblPreset.Enabled = convert;
+            size.Enabled = lblSize.Enabled = convert;
+            style.Enabled = lblStyle.Enabled = convert;
+            palette.Enabled = lblPalette.Enabled = convert;
+            dither.Enabled = lblDither.Enabled = convert && colorLimits[palette.SelectedIndex] > 0;
+            if (source == null) return;
+            Image old = after.Image;
+            after.Image = null;
+            if (old != null) old.Dispose();
+            try {
+                int w, h;
+                if (rotate)
+                    PixelArtRotationDimensions(new Size(source.Width, source.Height), (int)angle.Value, algorithm.SelectedIndex == 0, factors[scale.SelectedIndex], out w, out h);
+                else
+                    PixelArtDimensions(source, convert, (int)size.Value, factors[scale.SelectedIndex], out w, out h);
+                using (Bitmap grid = PixelArtBuildGrid(source, convert, (int)size.Value,
+                    style.SelectedIndex, colorLimits[palette.SelectedIndex], dither.SelectedIndex == 1))
+                {
+                    if (rotate)
+                    {
+                        using (Bitmap rotated = PixelArtRotate(grid, (int)angle.Value, algorithm.SelectedIndex == 0))
+                            after.Image = PixelArtPreview(rotated, 264, 148, true);
+                    }
+                    else after.Image = PixelArtPreview(grid, 264, 148, true);
+                }
+                lblAfter.Text = "Pixel Art preview - " + w + " x " + h + " px";
+                info.Text = rotate
+                    ? "Positive angles rotate clockwise. Transparent canvas; originals are kept."
+                    : (convert && style.SelectedIndex == 3
+                        ? "Scenic: try 240-320 px, 64-128 colors. Bayer dithering is optional. Originals are kept."
+                        : (convert && style.SelectedIndex == 5
+                            ? "Lineless Geometry V3: strict geometry. Recommended: 384 px, 128 colors, 3x, no dithering. Originals are kept."
+                            : convert && style.SelectedIndex == 4
+                            ? "Lineless: reduces dark strokes, adds no outlines. Try 384-512 px, 128-256 colors. Originals are kept."
+                            : (convert && style.SelectedIndex != 2
+                                ? "Hard pixel edges, binary transparency. Try 64-128 px, 32-64 colors, no dithering. Originals are kept."
+                                : "New PNG files. Originals are kept.")));
+                if (convert)
+                {
+                    int nativeW, nativeH;
+                    PixelArtBaseSize(source, true, (int)size.Value, out nativeW, out nativeH);
+                    info.Text = "Native: " + nativeW + " x " + nativeH + " px. " + info.Text;
+                }
+                ok.Enabled = true;
+            } catch (Exception ex) { lblAfter.Text = "Preview unavailable"; info.Text = ex.Message; ok.Enabled = batchCount > 1; }
+        }
+    }
+
+    sealed class PixelArtBatchSettings
+    {
+        internal bool convertMode;
+        internal bool rotateMode;
+        internal int rotationAngle;
+        internal bool useRotSprite;
+        internal int longest;
+        internal int conversionStyle;
+        internal int factor;
+        internal int maxColors;
+        internal bool useDither;
+    }
+
+    static void ExecutarPixelArt(List<string> arquivos, PixelArtBatchSettings settings)
+    {
+        int count = 0;
+        List<string> errors = new List<string>();
+        foreach (string arq in arquivos)
+        {
+            string temporario = null;
+            try {
+                using (Image img = CarregarImagem(arq))
+                {
+                    int w, h;
+                    if (settings.rotateMode)
+                        PixelArtRotationDimensions(new Size(img.Width, img.Height), settings.rotationAngle, settings.useRotSprite, settings.factor, out w, out h);
+                    else
+                        PixelArtDimensions(img, settings.convertMode, settings.longest, settings.factor, out w, out h);
+                    using (Bitmap grid = PixelArtBuildGrid(img, settings.convertMode, settings.longest, settings.conversionStyle, settings.maxColors, settings.useDither))
+                    {
+                        using (Bitmap rotated = settings.rotateMode ? PixelArtRotate(grid, settings.rotationAngle, settings.useRotSprite) : null)
+                        using (Bitmap result = PixelArtExactScale(rotated ?? grid, w, h))
+                        {
+                            string operation = settings.rotateMode
+                                ? (settings.useRotSprite ? "_RotSprite_" : "_RotateNN_") + settings.rotationAngle + "deg_"
+                                : "_PixelArt_";
+                            string stem = Path.Combine(Path.GetDirectoryName(arq), Path.GetFileNameWithoutExtension(arq) + operation + w + "x" + h);
+                            GravarImagemVerificada(result, Path.GetDirectoryName(arq), ImageFormat.Png, ref temporario);
+                            MoverConversaoSemSobrescrever(temporario, stem + ".png");
+                            temporario = null;
+                        }
+                    }
+                    count++;
+                }
+            } catch (Exception ex) { errors.Add(arq + ": " + ex.Message); }
+            finally { LimparTemporario(temporario, errors); }
+        }
+        MostrarRelatorioLote("SAKI | Pixel Art", count + " / " + arquivos.Count + " Pixel Art PNG file(s) created. Originals kept.", errors);
     }
 
     static void PixelArtBaseSize(Image img, bool convert, int longest, out int w, out int h)
@@ -3135,14 +3207,38 @@ sealed class SakiCollageForm : Form
 
 
 // SAKI Absolute CINEMA! | local, non-destructive batch color processing.
+struct SakiPhotoTone
+{
+    internal readonly double Exposure, Contrast, Fade, Curve;
+    internal SakiPhotoTone(double exposure, double contrast, double fade, double curve)
+    { Exposure=exposure; Contrast=contrast; Fade=fade; Curve=curve; }
+}
+
+struct SakiPhotoColor
+{
+    internal readonly double Saturation, Warmth, Tint, Split;
+    internal SakiPhotoColor(double saturation, double warmth, double tint, double split)
+    { Saturation=saturation; Warmth=warmth; Tint=tint; Split=split; }
+}
+
+struct SakiPhotoTexture
+{
+    internal readonly double Grain, Vignette;
+    internal SakiPhotoTexture(double grain, double vignette=0)
+    { Grain=grain; Vignette=vignette; }
+}
+
 sealed class SakiPhotoPreset
 {
     internal readonly string Name;
     internal readonly double Exposure, Contrast, Saturation, Fade, Warmth, Tint, Split, Curve, Grain, Vignette;
-    internal SakiPhotoPreset(string name, double exposure, double contrast, double saturation,
-        double fade, double warmth, double tint, double split, double curve, double grain=0, double vignette=0)
-    { Name = name; Exposure = exposure; Contrast = contrast; Saturation = saturation;
-      Fade = fade; Warmth = warmth; Tint = tint; Split = split; Curve = curve; Grain=grain; Vignette=vignette; }
+    internal SakiPhotoPreset(string name, SakiPhotoTone tone, SakiPhotoColor color,
+        SakiPhotoTexture texture=default(SakiPhotoTexture))
+    {
+        Name=name; Exposure=tone.Exposure; Contrast=tone.Contrast; Fade=tone.Fade; Curve=tone.Curve;
+        Saturation=color.Saturation; Warmth=color.Warmth; Tint=color.Tint; Split=color.Split;
+        Grain=texture.Grain; Vignette=texture.Vignette;
+    }
     public override string ToString() { return Name; }
 }
 
@@ -3150,104 +3246,104 @@ static class SakiPhotoPresets
 {
     // Original recipes; film titles identify artistic inspiration, not official production LUTs.
     internal static readonly SakiPhotoPreset[] Instagram = {
-        new SakiPhotoPreset("Cristallo", .1, .12, .22, 0, -.035, 0, .025, .12),
-        new SakiPhotoPreset("Nostalgia", .12, -.12, -.22, .075, .018, .015, 0, -.08),
-        new SakiPhotoPreset("Luna", .13, -.1, -1, .03, 0, 0, 0, .04),
-        new SakiPhotoPreset("Primavera", .27, -.05, .07, .018, -.03, -.025, .015, -.04),
-        new SakiPhotoPreset("Memoria", .23, -.15, -.26, .1, .048, .012, 0, -.1),
-        new SakiPhotoPreset("Velluto", .06, .08, .3, 0, .065, -.01, .015, .09),
-        new SakiPhotoPreset("Sogno", .08, -.16, -.38, .07, .055, -.015, 0, -.07),
-        new SakiPhotoPreset("Avorio", .17, -.09, -.19, .055, .045, .02, 0, -.02),
-        new SakiPhotoPreset("Carminio", .03, .12, -.15, .018, .045, .005, .01, .09),
-        new SakiPhotoPreset("Acquerello", .15, -.13, -.3, .09, .01, .045, -.01, -.08),
-        new SakiPhotoPreset("Smeraldo", .05, .04, -.08, .025, -.048, -.045, .025, .04),
-        new SakiPhotoPreset("Aurora", .3, .08, .08, .012, -.02, .035, .03, .02, 0, .11),
-        new SakiPhotoPreset("Carezza", .13, .04, .12, .025, .035, .025, 0, .06, 0, .13),
-        new SakiPhotoPreset("Alba", .18, -.08, -.05, .07, .08, .015, 0, -.04),
-        new SakiPhotoPreset("Ghiaccio", .09, .1, .06, .025, -.085, .015, .02, .07),
-        new SakiPhotoPreset("Ambra", .18, -.02, -.13, .07, .075, .012, 0, -.04),
-        new SakiPhotoPreset("Drammatico", -.05, .27, .25, 0, .09, -.01, .09, .15, 0, .22),
-        new SakiPhotoPreset("Nebbia", .16, -.18, -.21, .085, .02, .025, 0, -.09, 0, .1),
-        new SakiPhotoPreset("Argento", .05, -.05, -1, .07, 0, 0, 0, .01),
-        new SakiPhotoPreset("Vivace", .02, .25, .35, 0, .015, 0, 0, .17),
-        new SakiPhotoPreset("Inchiostro", .03, .22, -1, .015, 0, 0, 0, .15),
-        new SakiPhotoPreset("Vulcano", -.02, .24, .28, .01, .11, .015, .035, .1, 0, .14),
-        new SakiPhotoPreset("Cartolina", .17, .02, -.05, .07, .075, .045, .035, .03),
-        new SakiPhotoPreset("Antico", .05, -.13, -.38, .11, .1, .025, 0, -.07, 0, .13)
+        new SakiPhotoPreset("Cristallo", new SakiPhotoTone(.1, .12, 0, .12), new SakiPhotoColor(.22, -.035, 0, .025)),
+        new SakiPhotoPreset("Nostalgia", new SakiPhotoTone(.12, -.12, .075, -.08), new SakiPhotoColor(-.22, .018, .015, 0)),
+        new SakiPhotoPreset("Luna", new SakiPhotoTone(.13, -.1, .03, .04), new SakiPhotoColor(-1, 0, 0, 0)),
+        new SakiPhotoPreset("Primavera", new SakiPhotoTone(.27, -.05, .018, -.04), new SakiPhotoColor(.07, -.03, -.025, .015)),
+        new SakiPhotoPreset("Memoria", new SakiPhotoTone(.23, -.15, .1, -.1), new SakiPhotoColor(-.26, .048, .012, 0)),
+        new SakiPhotoPreset("Velluto", new SakiPhotoTone(.06, .08, 0, .09), new SakiPhotoColor(.3, .065, -.01, .015)),
+        new SakiPhotoPreset("Sogno", new SakiPhotoTone(.08, -.16, .07, -.07), new SakiPhotoColor(-.38, .055, -.015, 0)),
+        new SakiPhotoPreset("Avorio", new SakiPhotoTone(.17, -.09, .055, -.02), new SakiPhotoColor(-.19, .045, .02, 0)),
+        new SakiPhotoPreset("Carminio", new SakiPhotoTone(.03, .12, .018, .09), new SakiPhotoColor(-.15, .045, .005, .01)),
+        new SakiPhotoPreset("Acquerello", new SakiPhotoTone(.15, -.13, .09, -.08), new SakiPhotoColor(-.3, .01, .045, -.01)),
+        new SakiPhotoPreset("Smeraldo", new SakiPhotoTone(.05, .04, .025, .04), new SakiPhotoColor(-.08, -.048, -.045, .025)),
+        new SakiPhotoPreset("Aurora", new SakiPhotoTone(.3, .08, .012, .02), new SakiPhotoColor(.08, -.02, .035, .03), new SakiPhotoTexture(0, .11)),
+        new SakiPhotoPreset("Carezza", new SakiPhotoTone(.13, .04, .025, .06), new SakiPhotoColor(.12, .035, .025, 0), new SakiPhotoTexture(0, .13)),
+        new SakiPhotoPreset("Alba", new SakiPhotoTone(.18, -.08, .07, -.04), new SakiPhotoColor(-.05, .08, .015, 0)),
+        new SakiPhotoPreset("Ghiaccio", new SakiPhotoTone(.09, .1, .025, .07), new SakiPhotoColor(.06, -.085, .015, .02)),
+        new SakiPhotoPreset("Ambra", new SakiPhotoTone(.18, -.02, .07, -.04), new SakiPhotoColor(-.13, .075, .012, 0)),
+        new SakiPhotoPreset("Drammatico", new SakiPhotoTone(-.05, .27, 0, .15), new SakiPhotoColor(.25, .09, -.01, .09), new SakiPhotoTexture(0, .22)),
+        new SakiPhotoPreset("Nebbia", new SakiPhotoTone(.16, -.18, .085, -.09), new SakiPhotoColor(-.21, .02, .025, 0), new SakiPhotoTexture(0, .1)),
+        new SakiPhotoPreset("Argento", new SakiPhotoTone(.05, -.05, .07, .01), new SakiPhotoColor(-1, 0, 0, 0)),
+        new SakiPhotoPreset("Vivace", new SakiPhotoTone(.02, .25, 0, .17), new SakiPhotoColor(.35, .015, 0, 0)),
+        new SakiPhotoPreset("Inchiostro", new SakiPhotoTone(.03, .22, .015, .15), new SakiPhotoColor(-1, 0, 0, 0)),
+        new SakiPhotoPreset("Vulcano", new SakiPhotoTone(-.02, .24, .01, .1), new SakiPhotoColor(.28, .11, .015, .035), new SakiPhotoTexture(0, .14)),
+        new SakiPhotoPreset("Cartolina", new SakiPhotoTone(.17, .02, .07, .03), new SakiPhotoColor(-.05, .075, .045, .035)),
+        new SakiPhotoPreset("Antico", new SakiPhotoTone(.05, -.13, .11, -.07), new SakiPhotoColor(-.38, .1, .025, 0), new SakiPhotoTexture(0, .13))
     };
     internal static readonly SakiPhotoPreset[] Cinema = {
-        new SakiPhotoPreset("The Godfather", -.22, .16, -.24, .015, .13, -.015, .035, .12, .025, .14),
-        new SakiPhotoPreset("Blade Runner", -.26, .22, .15, .01, -.09, .08, .17, .13, .02, .13),
-        new SakiPhotoPreset("Blade Runner 2049", -.04, .18, .04, .025, .16, -.02, .2, .12, .01, .09),
-        new SakiPhotoPreset("The Matrix", -.16, .24, -.28, .01, -.025, -.12, .07, .17),
-        new SakiPhotoPreset("Amélie", .06, .15, .32, .02, .1, -.07, .08, .1),
-        new SakiPhotoPreset("The Grand Budapest Hotel", .24, -.07, .12, .07, .04, .12, .01, -.03),
-        new SakiPhotoPreset("Moonrise Kingdom", .1, -.04, -.09, .06, .12, -.055, .015, .01, .025),
-        new SakiPhotoPreset("Taxi Driver", -.2, .18, -.06, .03, .12, .04, .08, .1, .04, .17),
-        new SakiPhotoPreset("Goodfellas", -.06, .18, .07, .02, .09, .035, .045, .13, .025),
-        new SakiPhotoPreset("Raging Bull", -.08, .36, -1, 0, 0, 0, 0, .2, .055, .1),
-        new SakiPhotoPreset("The Irishman", -.05, -.04, -.28, .045, .05, .025, .06, .02, .025),
-        new SakiPhotoPreset("Casino", .03, .25, .19, .01, .1, .06, .08, .14),
-        new SakiPhotoPreset("The Aviator", .12, .1, .12, .035, -.07, -.045, .08, .06),
-        new SakiPhotoPreset("Hugo", -.02, .12, .18, .03, .04, .015, .16, .08),
-        new SakiPhotoPreset("Shutter Island", -.22, .19, -.37, .02, -.07, -.015, .09, .12, .025),
-        new SakiPhotoPreset("The Departed", -.02, .17, -.1, .015, -.02, .025, .08, .12),
-        new SakiPhotoPreset("Apocalypse Now", -.18, .21, .04, .02, .17, -.03, .1, .12, .04),
-        new SakiPhotoPreset("Paris, Texas", .1, .08, .2, .025, .055, -.045, .15, .05),
-        new SakiPhotoPreset("In the Mood for Love", -.13, .15, .22, .025, .13, .045, .12, .09, .03, .17),
-        new SakiPhotoPreset("Chungking Express", .06, .17, .28, .02, -.035, -.07, .15, .1, .035),
-        new SakiPhotoPreset("Her", .15, -.08, .1, .07, .13, .06, .015, -.04),
-        new SakiPhotoPreset("Lost in Translation", .08, -.1, -.14, .06, -.04, .055, .045, -.04),
-        new SakiPhotoPreset("Drive", -.18, .16, .13, .03, -.07, .12, .13, .1),
-        new SakiPhotoPreset("Mad Max: Fury Road", .04, .28, .27, .005, .18, -.025, .21, .17),
-        new SakiPhotoPreset("Dune", .05, .08, -.34, .045, .16, -.035, .07, .06),
-        new SakiPhotoPreset("Oppenheimer", -.02, .21, -.22, .01, .07, .025, .035, .15, .025),
-        new SakiPhotoPreset("Interstellar", -.04, .12, -.22, .02, -.06, .015, .08, .1),
-        new SakiPhotoPreset("The Revenant", -.1, .07, -.4, .045, -.1, -.015, .05, .06),
-        new SakiPhotoPreset("The Assassination of Jesse James", .07, -.12, -.32, .09, .11, .015, .045, -.07, .03, .22),
-        new SakiPhotoPreset("Days of Heaven", .2, -.08, .07, .045, .16, .02, .025, -.03, .025),
-        new SakiPhotoPreset("The Tree of Life", .22, -.06, -.07, .055, .06, -.02, .02, -.02),
-        new SakiPhotoPreset("Eternal Sunshine of the Spotless Mind", .03, -.02, -.16, .065, -.045, .03, .075, .04, .03),
-        new SakiPhotoPreset("The Truman Show", .23, .1, .24, .015, .025, -.025, .035, .07),
-        new SakiPhotoPreset("La La Land", .1, .11, .32, .025, .025, .095, .13, .09),
-        new SakiPhotoPreset("The French Dispatch", .1, .06, -.1, .07, .04, .02, .05, .07, .03),
-        new SakiPhotoPreset("Schindler's List", -.06, .26, -1, .012, 0, 0, 0, .16, .045),
-        new SakiPhotoPreset("Casablanca", .05, .17, -1, .045, 0, 0, 0, .12, .025, .1),
-        new SakiPhotoPreset("Sin City", -.1, .48, -1, 0, 0, 0, 0, .23),
-        new SakiPhotoPreset("The Lighthouse", -.12, .3, -1, .025, 0, 0, 0, .18, .065, .17),
-        new SakiPhotoPreset("Barry Lyndon", -.12, -.05, -.17, .06, .15, .025, .035, -.02, .025, .11)
+        new SakiPhotoPreset("The Godfather", new SakiPhotoTone(-.22, .16, .015, .12), new SakiPhotoColor(-.24, .13, -.015, .035), new SakiPhotoTexture(.025, .14)),
+        new SakiPhotoPreset("Blade Runner", new SakiPhotoTone(-.26, .22, .01, .13), new SakiPhotoColor(.15, -.09, .08, .17), new SakiPhotoTexture(.02, .13)),
+        new SakiPhotoPreset("Blade Runner 2049", new SakiPhotoTone(-.04, .18, .025, .12), new SakiPhotoColor(.04, .16, -.02, .2), new SakiPhotoTexture(.01, .09)),
+        new SakiPhotoPreset("The Matrix", new SakiPhotoTone(-.16, .24, .01, .17), new SakiPhotoColor(-.28, -.025, -.12, .07)),
+        new SakiPhotoPreset("Amélie", new SakiPhotoTone(.06, .15, .02, .1), new SakiPhotoColor(.32, .1, -.07, .08)),
+        new SakiPhotoPreset("The Grand Budapest Hotel", new SakiPhotoTone(.24, -.07, .07, -.03), new SakiPhotoColor(.12, .04, .12, .01)),
+        new SakiPhotoPreset("Moonrise Kingdom", new SakiPhotoTone(.1, -.04, .06, .01), new SakiPhotoColor(-.09, .12, -.055, .015), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("Taxi Driver", new SakiPhotoTone(-.2, .18, .03, .1), new SakiPhotoColor(-.06, .12, .04, .08), new SakiPhotoTexture(.04, .17)),
+        new SakiPhotoPreset("Goodfellas", new SakiPhotoTone(-.06, .18, .02, .13), new SakiPhotoColor(.07, .09, .035, .045), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("Raging Bull", new SakiPhotoTone(-.08, .36, 0, .2), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.055, .1)),
+        new SakiPhotoPreset("The Irishman", new SakiPhotoTone(-.05, -.04, .045, .02), new SakiPhotoColor(-.28, .05, .025, .06), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("Casino", new SakiPhotoTone(.03, .25, .01, .14), new SakiPhotoColor(.19, .1, .06, .08)),
+        new SakiPhotoPreset("The Aviator", new SakiPhotoTone(.12, .1, .035, .06), new SakiPhotoColor(.12, -.07, -.045, .08)),
+        new SakiPhotoPreset("Hugo", new SakiPhotoTone(-.02, .12, .03, .08), new SakiPhotoColor(.18, .04, .015, .16)),
+        new SakiPhotoPreset("Shutter Island", new SakiPhotoTone(-.22, .19, .02, .12), new SakiPhotoColor(-.37, -.07, -.015, .09), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("The Departed", new SakiPhotoTone(-.02, .17, .015, .12), new SakiPhotoColor(-.1, -.02, .025, .08)),
+        new SakiPhotoPreset("Apocalypse Now", new SakiPhotoTone(-.18, .21, .02, .12), new SakiPhotoColor(.04, .17, -.03, .1), new SakiPhotoTexture(.04)),
+        new SakiPhotoPreset("Paris, Texas", new SakiPhotoTone(.1, .08, .025, .05), new SakiPhotoColor(.2, .055, -.045, .15)),
+        new SakiPhotoPreset("In the Mood for Love", new SakiPhotoTone(-.13, .15, .025, .09), new SakiPhotoColor(.22, .13, .045, .12), new SakiPhotoTexture(.03, .17)),
+        new SakiPhotoPreset("Chungking Express", new SakiPhotoTone(.06, .17, .02, .1), new SakiPhotoColor(.28, -.035, -.07, .15), new SakiPhotoTexture(.035)),
+        new SakiPhotoPreset("Her", new SakiPhotoTone(.15, -.08, .07, -.04), new SakiPhotoColor(.1, .13, .06, .015)),
+        new SakiPhotoPreset("Lost in Translation", new SakiPhotoTone(.08, -.1, .06, -.04), new SakiPhotoColor(-.14, -.04, .055, .045)),
+        new SakiPhotoPreset("Drive", new SakiPhotoTone(-.18, .16, .03, .1), new SakiPhotoColor(.13, -.07, .12, .13)),
+        new SakiPhotoPreset("Mad Max: Fury Road", new SakiPhotoTone(.04, .28, .005, .17), new SakiPhotoColor(.27, .18, -.025, .21)),
+        new SakiPhotoPreset("Dune", new SakiPhotoTone(.05, .08, .045, .06), new SakiPhotoColor(-.34, .16, -.035, .07)),
+        new SakiPhotoPreset("Oppenheimer", new SakiPhotoTone(-.02, .21, .01, .15), new SakiPhotoColor(-.22, .07, .025, .035), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("Interstellar", new SakiPhotoTone(-.04, .12, .02, .1), new SakiPhotoColor(-.22, -.06, .015, .08)),
+        new SakiPhotoPreset("The Revenant", new SakiPhotoTone(-.1, .07, .045, .06), new SakiPhotoColor(-.4, -.1, -.015, .05)),
+        new SakiPhotoPreset("The Assassination of Jesse James", new SakiPhotoTone(.07, -.12, .09, -.07), new SakiPhotoColor(-.32, .11, .015, .045), new SakiPhotoTexture(.03, .22)),
+        new SakiPhotoPreset("Days of Heaven", new SakiPhotoTone(.2, -.08, .045, -.03), new SakiPhotoColor(.07, .16, .02, .025), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("The Tree of Life", new SakiPhotoTone(.22, -.06, .055, -.02), new SakiPhotoColor(-.07, .06, -.02, .02)),
+        new SakiPhotoPreset("Eternal Sunshine of the Spotless Mind", new SakiPhotoTone(.03, -.02, .065, .04), new SakiPhotoColor(-.16, -.045, .03, .075), new SakiPhotoTexture(.03)),
+        new SakiPhotoPreset("The Truman Show", new SakiPhotoTone(.23, .1, .015, .07), new SakiPhotoColor(.24, .025, -.025, .035)),
+        new SakiPhotoPreset("La La Land", new SakiPhotoTone(.1, .11, .025, .09), new SakiPhotoColor(.32, .025, .095, .13)),
+        new SakiPhotoPreset("The French Dispatch", new SakiPhotoTone(.1, .06, .07, .07), new SakiPhotoColor(-.1, .04, .02, .05), new SakiPhotoTexture(.03)),
+        new SakiPhotoPreset("Schindler's List", new SakiPhotoTone(-.06, .26, .012, .16), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.045)),
+        new SakiPhotoPreset("Casablanca", new SakiPhotoTone(.05, .17, .045, .12), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.025, .1)),
+        new SakiPhotoPreset("Sin City", new SakiPhotoTone(-.1, .48, 0, .23), new SakiPhotoColor(-1, 0, 0, 0)),
+        new SakiPhotoPreset("The Lighthouse", new SakiPhotoTone(-.12, .3, .025, .18), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.065, .17)),
+        new SakiPhotoPreset("Barry Lyndon", new SakiPhotoTone(-.12, -.05, .06, -.02), new SakiPhotoColor(-.17, .15, .025, .035), new SakiPhotoTexture(.025, .11))
     };
     internal static readonly SakiPhotoPreset[] Analog = {
-        new SakiPhotoPreset("Warm 200", .05, .1, .1, .02, .07, .01, .03, .1, .022),
-        new SakiPhotoPreset("Cool 400", .03, .04, .05, .025, -.045, -.025, .025, .06, .028),
-        new SakiPhotoPreset("Portrait 160", .1, -.05, -.1, .03, .035, .01, 0, -.01, .012),
-        new SakiPhotoPreset("Portrait 400", .03, .02, -.08, .04, .055, .02, .025, .03, .027),
-        new SakiPhotoPreset("Slide Punch", .01, .26, .33, 0, .015, -.015, .045, .17, .012),
-        new SakiPhotoPreset("Chrome 64", -.03, .17, .22, .01, .055, -.025, .03, .12, .016),
-        new SakiPhotoPreset("Chrome 100", .02, .2, .14, .01, -.035, .01, .055, .13, .018),
-        new SakiPhotoPreset("Pastel Negative", .2, -.15, -.25, .095, .02, .03, 0, -.08, .018),
-        new SakiPhotoPreset("Soft Negative", .06, -.09, -.12, .045, .02, 0, .015, -.04, .023),
-        new SakiPhotoPreset("Color 800", -.06, .1, -.03, .03, .045, .045, .07, .06, .055),
-        new SakiPhotoPreset("Tungsten 800", -.14, .13, .08, .025, -.09, .04, .13, .08, .052),
-        new SakiPhotoPreset("Night Negative", -.2, .16, -.13, .025, -.05, .03, .08, .08, .06, .15),
-        new SakiPhotoPreset("Expired Film", .08, -.11, -.25, .105, .095, .08, .06, -.06, .05, .14),
-        new SakiPhotoPreset("Cross Process", -.03, .22, .25, .02, -.06, -.12, .18, .1, .025),
-        new SakiPhotoPreset("Bleach Bypass", -.06, .3, -.55, .005, -.01, 0, .025, .15, .028),
-        new SakiPhotoPreset("Instant 70s", .13, -.12, -.19, .09, .11, .035, .04, -.06, .03, .13),
-        new SakiPhotoPreset("Instant 80s", .09, -.03, .05, .065, .01, .07, .06, .01, .028, .14),
-        new SakiPhotoPreset("Instant 90s", .04, .08, .09, .04, -.04, .035, .05, .05, .025, .12),
-        new SakiPhotoPreset("Faded Print", .2, -.2, -.37, .13, .04, .015, .01, -.1, .02),
-        new SakiPhotoPreset("Sepia Postcard", .06, -.05, -.85, .095, .14, .025, 0, -.04, .025, .17),
-        new SakiPhotoPreset("Dusty Album", .04, -.14, -.42, .12, .08, .03, .03, -.08, .055, .19),
-        new SakiPhotoPreset("Warm Retro", .03, .04, -.15, .07, .13, .035, .015, .04, .035, .12),
-        new SakiPhotoPreset("Cold Retro", .03, -.04, -.25, .07, -.09, .04, .04, .01, .035, .12),
-        new SakiPhotoPreset("Lomo Color", -.04, .3, .3, .01, .075, -.04, .09, .15, .035, .36),
-        new SakiPhotoPreset("Silver Fine", .04, .06, -1, .02, 0, 0, 0, .06, .012),
-        new SakiPhotoPreset("Silver 400", .02, .14, -1, .015, 0, 0, 0, .1, .035),
-        new SakiPhotoPreset("Silver 3200", -.08, .24, -1, .02, 0, 0, 0, .14, .09),
-        new SakiPhotoPreset("Soft Matte B&W", .1, -.17, -1, .12, 0, 0, 0, -.07, .025),
-        new SakiPhotoPreset("High Contrast B&W", -.06, .38, -1, 0, 0, 0, 0, .21, .025, .1),
-        new SakiPhotoPreset("Deep Shadows B&W", -.22, .26, -1, .005, 0, 0, 0, .17, .04, .18)
+        new SakiPhotoPreset("Warm 200", new SakiPhotoTone(.05, .1, .02, .1), new SakiPhotoColor(.1, .07, .01, .03), new SakiPhotoTexture(.022)),
+        new SakiPhotoPreset("Cool 400", new SakiPhotoTone(.03, .04, .025, .06), new SakiPhotoColor(.05, -.045, -.025, .025), new SakiPhotoTexture(.028)),
+        new SakiPhotoPreset("Portrait 160", new SakiPhotoTone(.1, -.05, .03, -.01), new SakiPhotoColor(-.1, .035, .01, 0), new SakiPhotoTexture(.012)),
+        new SakiPhotoPreset("Portrait 400", new SakiPhotoTone(.03, .02, .04, .03), new SakiPhotoColor(-.08, .055, .02, .025), new SakiPhotoTexture(.027)),
+        new SakiPhotoPreset("Slide Punch", new SakiPhotoTone(.01, .26, 0, .17), new SakiPhotoColor(.33, .015, -.015, .045), new SakiPhotoTexture(.012)),
+        new SakiPhotoPreset("Chrome 64", new SakiPhotoTone(-.03, .17, .01, .12), new SakiPhotoColor(.22, .055, -.025, .03), new SakiPhotoTexture(.016)),
+        new SakiPhotoPreset("Chrome 100", new SakiPhotoTone(.02, .2, .01, .13), new SakiPhotoColor(.14, -.035, .01, .055), new SakiPhotoTexture(.018)),
+        new SakiPhotoPreset("Pastel Negative", new SakiPhotoTone(.2, -.15, .095, -.08), new SakiPhotoColor(-.25, .02, .03, 0), new SakiPhotoTexture(.018)),
+        new SakiPhotoPreset("Soft Negative", new SakiPhotoTone(.06, -.09, .045, -.04), new SakiPhotoColor(-.12, .02, 0, .015), new SakiPhotoTexture(.023)),
+        new SakiPhotoPreset("Color 800", new SakiPhotoTone(-.06, .1, .03, .06), new SakiPhotoColor(-.03, .045, .045, .07), new SakiPhotoTexture(.055)),
+        new SakiPhotoPreset("Tungsten 800", new SakiPhotoTone(-.14, .13, .025, .08), new SakiPhotoColor(.08, -.09, .04, .13), new SakiPhotoTexture(.052)),
+        new SakiPhotoPreset("Night Negative", new SakiPhotoTone(-.2, .16, .025, .08), new SakiPhotoColor(-.13, -.05, .03, .08), new SakiPhotoTexture(.06, .15)),
+        new SakiPhotoPreset("Expired Film", new SakiPhotoTone(.08, -.11, .105, -.06), new SakiPhotoColor(-.25, .095, .08, .06), new SakiPhotoTexture(.05, .14)),
+        new SakiPhotoPreset("Cross Process", new SakiPhotoTone(-.03, .22, .02, .1), new SakiPhotoColor(.25, -.06, -.12, .18), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("Bleach Bypass", new SakiPhotoTone(-.06, .3, .005, .15), new SakiPhotoColor(-.55, -.01, 0, .025), new SakiPhotoTexture(.028)),
+        new SakiPhotoPreset("Instant 70s", new SakiPhotoTone(.13, -.12, .09, -.06), new SakiPhotoColor(-.19, .11, .035, .04), new SakiPhotoTexture(.03, .13)),
+        new SakiPhotoPreset("Instant 80s", new SakiPhotoTone(.09, -.03, .065, .01), new SakiPhotoColor(.05, .01, .07, .06), new SakiPhotoTexture(.028, .14)),
+        new SakiPhotoPreset("Instant 90s", new SakiPhotoTone(.04, .08, .04, .05), new SakiPhotoColor(.09, -.04, .035, .05), new SakiPhotoTexture(.025, .12)),
+        new SakiPhotoPreset("Faded Print", new SakiPhotoTone(.2, -.2, .13, -.1), new SakiPhotoColor(-.37, .04, .015, .01), new SakiPhotoTexture(.02)),
+        new SakiPhotoPreset("Sepia Postcard", new SakiPhotoTone(.06, -.05, .095, -.04), new SakiPhotoColor(-.85, .14, .025, 0), new SakiPhotoTexture(.025, .17)),
+        new SakiPhotoPreset("Dusty Album", new SakiPhotoTone(.04, -.14, .12, -.08), new SakiPhotoColor(-.42, .08, .03, .03), new SakiPhotoTexture(.055, .19)),
+        new SakiPhotoPreset("Warm Retro", new SakiPhotoTone(.03, .04, .07, .04), new SakiPhotoColor(-.15, .13, .035, .015), new SakiPhotoTexture(.035, .12)),
+        new SakiPhotoPreset("Cold Retro", new SakiPhotoTone(.03, -.04, .07, .01), new SakiPhotoColor(-.25, -.09, .04, .04), new SakiPhotoTexture(.035, .12)),
+        new SakiPhotoPreset("Lomo Color", new SakiPhotoTone(-.04, .3, .01, .15), new SakiPhotoColor(.3, .075, -.04, .09), new SakiPhotoTexture(.035, .36)),
+        new SakiPhotoPreset("Silver Fine", new SakiPhotoTone(.04, .06, .02, .06), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.012)),
+        new SakiPhotoPreset("Silver 400", new SakiPhotoTone(.02, .14, .015, .1), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.035)),
+        new SakiPhotoPreset("Silver 3200", new SakiPhotoTone(-.08, .24, .02, .14), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.09)),
+        new SakiPhotoPreset("Soft Matte B&W", new SakiPhotoTone(.1, -.17, .12, -.07), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.025)),
+        new SakiPhotoPreset("High Contrast B&W", new SakiPhotoTone(-.06, .38, 0, .21), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.025, .1)),
+        new SakiPhotoPreset("Deep Shadows B&W", new SakiPhotoTone(-.22, .26, .005, .17), new SakiPhotoColor(-1, 0, 0, 0), new SakiPhotoTexture(.04, .18))
     };
 }
 
@@ -3418,9 +3514,9 @@ sealed class SakiPhotoEngine
         int l = (54*r+183*g+19*b+128)>>8;
         r = Clip(l+((r-l)*scale+512>>10)); g = Clip(l+((g-l)*scale+512>>10)); b = Clip(l+((b-l)*scale+512>>10));
     }
-    void FilmTexture(int x,int y,int w,int h,ref int r,ref int g,ref int b)
+    void FilmTexture(int x,int y,Size frame,ref int r,ref int g,ref int b)
     {
-        double dx=2.0*x/Math.Max(1,w-1)-1,dy=2.0*y/Math.Max(1,h-1)-1;
+        double dx=2.0*x/Math.Max(1,frame.Width-1)-1,dy=2.0*y/Math.Max(1,frame.Height-1)-1;
         double shade=1-vignette*Math.Min(1,(dx*dx+dy*dy)*.5);
         uint seed=unchecked((uint)x*374761393u+(uint)y*668265263u+1274126177u);
         seed=unchecked((seed^(seed>>13))*1274126177u); seed^=seed>>16;
@@ -3437,6 +3533,7 @@ sealed class SakiPhotoEngine
             }
             BitmapData data = output.LockBits(new Rectangle(0,0,output.Width,output.Height),ImageLockMode.ReadWrite,PixelFormat.Format32bppArgb);
             try {
+                Size frame = output.Size;
                 byte[] row = new byte[checked(output.Width*4)];
                 for (int y = 0; y < output.Height; y++) {
                     IntPtr ptr = IntPtr.Add(data.Scan0,checked(y*data.Stride)); Marshal.Copy(ptr,row,0,row.Length);
@@ -3445,7 +3542,7 @@ sealed class SakiPhotoEngine
                         if (strength != 0) {
                             int pr=presetLut[0][r],pg=presetLut[1][g],pb=presetLut[2][b]; Sat(ref pr,ref pg,ref pb,presetSat);
                             if(cube!=null) cube.Apply(ref pr,ref pg,ref pb);
-                            if(grain>0 || vignette>0) FilmTexture(x/4,y,output.Width,output.Height,ref pr,ref pg,ref pb);
+                            if(grain>0 || vignette>0) FilmTexture(x/4,y,frame,ref pr,ref pg,ref pb);
                             r += ((pr-r)*strength+512)>>10; g += ((pg-g)*strength+512)>>10; b += ((pb-b)*strength+512)>>10;
                         }
                         r=manualLut[0][r]; g=manualLut[1][g]; b=manualLut[2][b]; Sat(ref r,ref g,ref b,manualSat); hue.Apply(ref r,ref g,ref b);
@@ -3979,9 +4076,7 @@ sealed class SakiPreviewCache : IDisposable
 
 static class SakiCinemaLogo
 {
-    internal static Bitmap Create()
-    {
-        const string encoded =
+    private const string encoded =
             "iVBORw0KGgoAAAANSUhEUgAAAlgAAAE/CAYAAACaf72jAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJxjYGA8wQAELAYMDLl5JUVB7k4KEZFRCuwPGBiBEAwSk4sL" +
             "GHADoKpv1yBqL+viUYcLcKakFicD6Q9ArFIEtBxopAiQLZIOYWuA2EkQtg2IXV5SUAJkB4DYRSFBzkB2CpCtkY7ETkJiJxcUgdT3ANk2uTmlyQh3M/Ck5oUG" +
             "A2kOIJZhKGYIYnBncAL5H6IkfxEDg8VXBgbmCQixpJkMDNtbGRgkbiHEVBYwMPC3MDBsO48QQ4RJQWJRIliIBYiZ0tIYGD4tZ2DgjWRgEL7AwMAVDQsIHG5T" +
@@ -4730,6 +4825,9 @@ static class SakiCinemaLogo
             "wMDAwMDAYLnjXAD7EC9b0YGSgpiFEjGd0X8XUF3txFsBPNPcCgMDAwMDA4OVhPMA9KE2xaXLWR6AKhFk4q4MDAwMDAwMViROAXDXIpCqKah4rNdByVAYGBgY" +
             "GBgYGKxodAL4GpTrr5aEqh/A96FqIJ4GU9TZwMDAwCAGTJC7wUrDswGcDhW03g0VtL4OSvy0SX82AnChYq/yejkAYEQvA1DK9A8A2AVV/sfAwMDAwCA2/j8L" +
             "pua3ft8DgQAAAABJRU5ErkJggg==";
+
+    internal static Bitmap Create()
+    {
         using(MemoryStream ms=new MemoryStream(Convert.FromBase64String(encoded)))
         using(Image source=Image.FromStream(ms))return new Bitmap(source);
     }
