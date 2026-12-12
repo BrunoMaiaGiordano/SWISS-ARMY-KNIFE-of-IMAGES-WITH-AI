@@ -4544,8 +4544,8 @@ sealed class SakiPhotoEditorForm : Form
         try {
             using(SakiColorizeForm form=new SakiColorizeForm(path,previous)) {
                 if(form.ShowDialog(this)!=DialogResult.OK)return;
-                if(form.Result==null)colorizations.Remove(path);
-                else colorizations[path]=form.Result;
+                if(form.AcceptedRecipe==null)colorizations.Remove(path);
+                else colorizations[path]=form.AcceptedRecipe;
             }
             before.Checked=false;UpdateSelection();QueueRender();
         }catch(Exception ex){MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);}
@@ -6409,7 +6409,7 @@ sealed class SakiColorizeForm : Form
     readonly Panel tools=new Panel{Dock=DockStyle.Fill,AutoScroll=false,BackColor=Color.White};
     readonly System.ComponentModel.BackgroundWorker worker=new System.ComponentModel.BackgroundWorker();
     SakiColorGrid solution;
-    internal SakiColorRecipe Result {get;private set;}
+    internal SakiColorRecipe AcceptedRecipe {get;private set;}
     Bitmap pendingPreview;
     SakiColorGrid pendingGrid;
     Color selectedInk=Color.FromArgb(204,142,105);
@@ -6437,7 +6437,7 @@ sealed class SakiColorizeForm : Form
     void RemoveColorization()
     {
         if(worker.IsBusy)return;
-        Result=null;DialogResult=DialogResult.OK;Close();
+        AcceptedRecipe=null;DialogResult=DialogResult.OK;Close();
     }
     static void Add(TableLayoutPanel table,Control control,int height)
     {
@@ -6529,7 +6529,7 @@ sealed class SakiColorizeForm : Form
     void ApplyToPhoto()
     {
         if(solution==null||worker.IsBusy)return;
-        Result=new SakiColorRecipe(source,solution,intensity.Value,edge.Value,canvas.CaptureMarks());
+        AcceptedRecipe=new SakiColorRecipe(source,solution,intensity.Value,edge.Value,canvas.CaptureMarks());
         DialogResult=DialogResult.OK;Close();
     }
     void RunWork(object sender,System.ComponentModel.DoWorkEventArgs e)
