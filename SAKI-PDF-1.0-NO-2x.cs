@@ -3361,7 +3361,9 @@ sealed class SakiPhotoSettings
     internal double Strength = 1, Gamma = 1;
     internal int Black = 0, White = 255, Brightness, Contrast, Saturation;
     internal double Exposure;
-    internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness;
+    internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness, Clarity, Dehaze, NoiseReduction, Grain, Vignette, Bloom;
+    internal int GrainSize=35, GrainRoughness=50, FilmIso=400;
+    internal SakiPhotoSettings Copy() { return (SakiPhotoSettings)MemberwiseClone(); }
     internal byte[][] Curves;
 }
 
@@ -3476,7 +3478,8 @@ sealed class SakiPhotoEngine
     readonly SakiHue hue;
     readonly double grain, vignette;
     readonly bool useGpu;
-    readonly int vibrance, hdr, sharpness;
+    readonly int vibrance;
+    readonly SakiPhotoSettings detailSettings;
     readonly int[] toneDelta = new int[256];
     readonly bool advancedColor;
     internal string Backend {get;private set;}
@@ -3485,7 +3488,7 @@ sealed class SakiPhotoEngine
     {
         SakiPhotoPreset p = s.Preset;
         useGpu=s.UseGpu;
-        vibrance=s.Vibrance; hdr=s.Hdr; sharpness=s.Sharpness;
+        vibrance=s.Vibrance; detailSettings=s.Copy();
         advancedColor=s.Highlights!=0 || s.Shadows!=0 || vibrance!=0;
         for(int i=0;i<256;i++) {
             double x=i/255.0;
@@ -3562,10 +3565,8 @@ sealed class SakiPhotoEngine
                 Backend="CPU";BackendDetail="CPU multicore";
                 Size frame=output.Size;
                 if(!TryGpu(data,frame))RenderRows(data,frame);
-                if(hdr!=0 || sharpness!=0) {
-                    SakiPhotoDetail.Apply(data,frame,hdr,sharpness);
-                    BackendDetail += " + CPU multicore (HDR / sharpness)";
-                }
+                if(SakiPhotoDetail.Apply(data,frame,detailSettings))
+                    BackendDetail += " + CPU multicore (detail / film effects)";
             } finally { output.UnlockBits(data); }
             return output;
         } catch { output.Dispose(); throw; }
@@ -3696,15 +3697,15 @@ static class SakiPhotoDetail
     {
         readonly int width,height;
         readonly float[] values;
-        internal LocalTone(Frame frame)
+        internal LocalTone(Frame frame,bool highlights)
         {
             double scale=Math.Min(1.0,384.0/Math.Max(frame.Width,frame.Height));
             width=Math.Max(1,(int)Math.Round(frame.Width*scale));height=Math.Max(1,(int)Math.Round(frame.Height*scale));
-            values=BuildGrid(frame,width,height);
-            int radius=Math.Max(1,(int)Math.Round(Math.Min(width,height)*.045));
+            values=BuildGrid(frame,width,height,highlights);
+            int radius=Math.Max(1,(int)Math.Round(Math.Min(width,height)*(highlights ? .025 : .045)));
             Blur(values,width,height,radius);
         }
-        static float[] BuildGrid(Frame frame,int w,int h)
+        static float[] BuildGrid(Frame frame,int w,int h,bool highlights)
         {
             float[] grid=new float[w*h];
             System.Threading.Tasks.Parallel.For(0,h,Options(),delegate(int gy) {
@@ -3713,9 +3714,9 @@ static class SakiPhotoDetail
                     int x0=gx*frame.Width/w,x1=(gx+1)*frame.Width/w;
                     long sum=0,weight=0;
                     for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++) {
-                        int i=frame.Index(x,y),a=frame.Pixels[i+3];sum+=(long)frame.Luma(i)*a;weight+=a;
+                        int i=frame.Index(x,y),a=frame.Pixels[i+3];int lum=frame.Luma(i);sum+=(long)(highlights?Math.Max(0,lum-170):lum)*a;weight+=a;
                     }
-                    grid[gy*w+gx]=weight==0?128f:(float)sum/weight;
+                    grid[gy*w+gx]=weight==0?(highlights?0f:128f):(float)sum/weight;
                 }
             });
             return grid;
@@ -3744,40 +3745,65 @@ static class SakiPhotoDetail
         }
     }
     static System.Threading.Tasks.ParallelOptions Options()
-    {return new System.Threading.Tasks.ParallelOptions {MaxDegreeOfParallelism=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1))};}
-    internal static void Apply(BitmapData data,Size size,int hdr,int sharpness)
+    { return new System.Threading.Tasks.ParallelOptions {MaxDegreeOfParallelism=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1))}; }
+    static int Clip(double value) { return (int)Math.Round(Math.Max(0,Math.Min(255,value))); }
+    internal static bool Apply(BitmapData data,Size size,SakiPhotoSettings settings)
     {
-        if(hdr==0&&sharpness==0)return;
-        Frame frame=new Frame(data,size);
-        LocalTone local=hdr==0?null:new LocalTone(frame);
-        var effect=new DetailPass(frame,local,hdr,sharpness);
+        bool denoise=settings.NoiseReduction!=0;
+        bool detail=settings.Hdr!=0||settings.Sharpness!=0||settings.Clarity!=0||settings.Dehaze!=0;
+        bool film=settings.Grain!=0||settings.Vignette!=0||settings.Bloom!=0;
+        if(!denoise&&!detail&&!film)return false;
+        if(denoise) {
+            Frame source=new Frame(data,size);
+            DenoisePass pass=new DenoisePass(source,settings.NoiseReduction);
+            ApplyRows(data,source,pass.RenderRow);
+        }
+        if(detail) {
+            Frame source=new Frame(data,size);
+            DetailPass pass=new DetailPass(source,settings);
+            ApplyRows(data,source,pass.RenderRow);
+        }
+        if(film) {
+            Frame source=new Frame(data,size);
+            FilmPass pass=new FilmPass(source,settings);
+            ApplyRows(data,source,pass.RenderRow);
+        }
+        return true;
+    }
+    static void ApplyRows(BitmapData data,Frame frame,Action<int,byte[]> render)
+    {
         int stride=data.Stride;IntPtr scan=data.Scan0;
         System.Threading.Tasks.Parallel.For<byte[]>(0,frame.Height,Options(),
             delegate {return new byte[frame.RowBytes];},
             delegate(int y,System.Threading.Tasks.ParallelLoopState state,byte[] row) {
-                effect.RenderRow(y,row);Marshal.Copy(row,0,IntPtr.Add(scan,checked(y*stride)),row.Length);return row;
+                Buffer.BlockCopy(frame.Pixels,y*frame.RowBytes,row,0,row.Length);
+                render(y,row);Marshal.Copy(row,0,IntPtr.Add(scan,checked(y*stride)),row.Length);return row;
             },delegate(byte[] row){});
     }
     sealed class DetailPass
     {
-        readonly Frame frame;readonly LocalTone local;readonly double hdr,sharpness;
-        internal DetailPass(Frame source,LocalTone tone,int h,int sharp)
-        {frame=source;local=tone;hdr=h/100.0;sharpness=sharp/100.0;}
+        readonly Frame frame;readonly LocalTone local;readonly double hdr,sharpness,clarity,dehaze;
+        internal DetailPass(Frame source,SakiPhotoSettings s)
+        {
+            frame=source;hdr=s.Hdr/100.0;sharpness=s.Sharpness/100.0;clarity=s.Clarity/100.0;dehaze=s.Dehaze/100.0;
+            if(hdr!=0||clarity!=0||dehaze!=0)local=new LocalTone(frame,false);
+        }
         internal void RenderRow(int y,byte[] row)
         {
-            Buffer.BlockCopy(frame.Pixels,y*frame.RowBytes,row,0,row.Length);
             for(int x=0;x<frame.Width;x++) {
                 int i=frame.Index(x,y),j=x*4;
                 if(frame.Pixels[i+3]==0)continue;
                 int lum=frame.Luma(i);double shift=0;
                 if(local!=null) {
-                    double baseTone=local.At(x,y,frame),v=lum/255.0;
-                    // Compress broad tonal extremes and enhance local contrast with restrained gain.
-                    shift=hdr*((128-baseTone)*.36+(lum-baseTone)*.50)*4*v*(1-v);
+                    double tone=local.At(x,y,frame),v=lum/255.0;
+                    shift+=hdr*((128-tone)*.36+(lum-tone)*.50)*4*v*(1-v);
+                    shift+=clarity*(lum-tone)*.90;
+                    // Approximate haze removal: reduce the veiling pedestal and boost local separation.
+                    shift+=dehaze*(-Math.Min(42,tone*.18)*(1-v)+(lum-tone)*.65);
                 }
                 if(sharpness>0)shift+=sharpness*1.3*(lum-Blur3(x,y,lum));
                 int delta=(int)Math.Round(Math.Max(-64,Math.Min(64,shift)));
-                for(int c=0;c<3;c++)row[j+c]=(byte)Math.Max(0,Math.Min(255,frame.Pixels[i+c]+delta));
+                for(int c=0;c<3;c++)row[j+c]=(byte)Clip(frame.Pixels[i+c]+delta);
             }
         }
         double Blur3(int x,int y,int lum)
@@ -3785,6 +3811,85 @@ static class SakiPhotoDetail
             int axial=frame.Neighbour(x-1,y,lum)+frame.Neighbour(x+1,y,lum)+frame.Neighbour(x,y-1,lum)+frame.Neighbour(x,y+1,lum);
             int corner=frame.Neighbour(x-1,y-1,lum)+frame.Neighbour(x+1,y-1,lum)+frame.Neighbour(x-1,y+1,lum)+frame.Neighbour(x+1,y+1,lum);
             return (4*lum+2*axial+corner)/16.0;
+        }
+    }
+    sealed class DenoisePass
+    {
+        readonly Frame frame;readonly double amount;readonly int[] weights=new int[766];
+        internal DenoisePass(Frame source,int value)
+        {
+            frame=source;amount=value/100.0;double sigma=12+42*amount;
+            for(int i=0;i<weights.Length;i++)weights[i]=(int)Math.Round(256*Math.Exp(-.5*i*i/(sigma*sigma)));
+        }
+        internal void RenderRow(int y,byte[] row)
+        {
+            for(int x=0;x<frame.Width;x++) {
+                int i=frame.Index(x,y),j=x*4;
+                if(frame.Pixels[i+3]==0)continue;
+                SmoothPixel(x,y,i,row,j);
+            }
+        }
+        void SmoothPixel(int x,int y,int i,byte[] row,int j)
+        {
+            byte[] p=frame.Pixels;int b=p[i],g=p[i+1],r=p[i+2];
+            int total=4*256*255,bs=b*total,gs=g*total,rs=r*total;
+            for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++) {
+                if(ox==0&&oy==0)continue;
+                int k=frame.Index(Math.Max(0,Math.Min(frame.Width-1,x+ox)),Math.Max(0,Math.Min(frame.Height-1,y+oy)));
+                int diff=Math.Abs(b-p[k])+Math.Abs(g-p[k+1])+Math.Abs(r-p[k+2]);
+                int w=weights[diff]*p[k+3]*(Math.Abs(ox)+Math.Abs(oy)==1?2:1);
+                total+=w;bs+=p[k]*w;gs+=p[k+1]*w;rs+=p[k+2]*w;
+            }
+            row[j]=(byte)Clip(b+(bs/(double)total-b)*amount);
+            row[j+1]=(byte)Clip(g+(gs/(double)total-g)*amount);
+            row[j+2]=(byte)Clip(r+(rs/(double)total-r)*amount);
+        }
+    }
+    sealed class FilmPass
+    {
+        readonly Frame frame;readonly LocalTone glow;readonly double grain,vignette,bloom,roughness,frequency;
+        internal FilmPass(Frame source,SakiPhotoSettings s)
+        {
+            frame=source;vignette=s.Vignette/100.0*.75;bloom=s.Bloom/100.0;
+            roughness=s.GrainRoughness/100.0;
+            double iso=Math.Sqrt(Math.Max(100,s.FilmIso)/400.0);
+            grain=s.Grain/100.0*18*Math.Min(2.8,iso);
+            frequency=1500.0/(Math.Max(frame.Width,frame.Height)*(1+s.GrainSize/100.0*5)*Math.Sqrt(iso));
+            if(bloom>0)glow=new LocalTone(frame,true);
+        }
+        internal void RenderRow(int y,byte[] row)
+        {
+            double dy=2.0*(y+.5)/frame.Height-1;
+            for(int x=0;x<frame.Width;x++) {
+                int i=frame.Index(x,y),j=x*4;
+                if(frame.Pixels[i+3]==0)continue;
+                double dx=2.0*(x+.5)/frame.Width-1;
+                double edge=Math.Min(1,(dx*dx+dy*dy)*.5);
+                double shade=1-vignette*edge*edge;
+                double light=glow==null?0:glow.At(x,y,frame)/85.0*bloom*.65;
+                double noise=grain==0?0:GrainAt(x,y,frame.Luma(i));
+                for(int c=0;c<3;c++) {
+                    double v=frame.Pixels[i+c];v+=(255-v)*light;
+                    row[j+c]=(byte)Clip(v*shade+noise);
+                }
+            }
+        }
+        double GrainAt(int x,int y,int lum)
+        {
+            double gx=x*frequency,gy=y*frequency;
+            int a=(int)gx,b=(int)gy;double tx=gx-a,ty=gy-b;
+            double top=Hash(a,b)*(1-tx)+Hash(a+1,b)*tx;
+            double bottom=Hash(a,b+1)*(1-tx)+Hash(a+1,b+1)*tx;
+            double soft=top*(1-ty)+bottom*ty;
+            double fine=Hash((int)(gx*2),(int)(gy*2));
+            double l=lum/255.0,mask=.25+.75*4*l*(1-l);
+            return grain*mask*(soft*(1-roughness)+fine*roughness);
+        }
+        static double Hash(int x,int y)
+        {
+            uint seed=unchecked((uint)x*374761393u+(uint)y*668265263u+1274126177u);
+            seed=unchecked((seed^(seed>>13))*1274126177u);seed^=seed>>16;
+            return (seed&65535)/32767.5-1;
         }
     }
 }
@@ -4098,6 +4203,9 @@ sealed class SakiPhotoEditorForm : Form
     readonly SakiPhotoSlider vibrance=new SakiPhotoSlider("Vibrance",-100,100,0,1);
     readonly SakiPhotoSlider hdr=new SakiPhotoSlider("HDR Effect",0,100,0,1);
     readonly SakiPhotoSlider sharpness=new SakiPhotoSlider("Sharpness",0,100,0,1);
+    readonly SakiPhotoSlider clarity=new SakiPhotoSlider("Clarity",-100,100,0,1);
+    readonly SakiPhotoSlider dehaze=new SakiPhotoSlider("Dehaze",0,100,0,1);
+    readonly SakiPhotoSlider noiseReduction=new SakiPhotoSlider("Noise reduction",0,100,0,1);
     readonly CheckBox before = new CheckBox { Text="Show originals", AutoSize=true, Margin=new Padding(12,8,5,0) };
     readonly CheckBox gpu = new CheckBox { Text="GPU (Auto)",Checked=true,AutoSize=true,Margin=new Padding(6,8,0,0) };
     readonly Label pageLabel = new Label { AutoSize=true, Margin=new Padding(12,9,12,0) };
@@ -4107,6 +4215,8 @@ sealed class SakiPhotoEditorForm : Form
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=90 };
     int page, activeTile; bool updating, closed;
     int previewRevision;
+    int photogramGrain, photogramVignette, photogramBloom;
+    int filmIso=400,grainSize=35,grainRoughness=50;
     TableLayoutPanel previewGrid,body,controlColumns,primaryControls,secondaryControls;
     int layoutMode=-1;
     bool arrangingControls;
@@ -4121,7 +4231,7 @@ sealed class SakiPhotoEditorForm : Form
         Font=new Font("Segoe UI",9f); AutoScaleMode=AutoScaleMode.Font;
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
         ClientSize=new Size(Math.Min(1200,Math.Max(680,work.Width-70)),Math.Min(960,Math.Max(480,work.Height-70)));
-        MinimumSize=new Size(990,590);
+        MinimumSize=new Size(990,660);
         BuildLayout(); WireEvents();
         Shown += delegate { ArrangeControls(); LoadPage(); };
     }
@@ -4184,7 +4294,7 @@ sealed class SakiPhotoEditorForm : Form
     }
     Control BuildControls()
     {
-        Panel host=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty};
+        Panel host=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
         primaryControls=ControlStack();secondaryControls=ControlStack();
         BuildPrimaryControls(primaryControls);BuildSecondaryControls(secondaryControls);
         controlColumns=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=2};
@@ -4226,7 +4336,7 @@ sealed class SakiPhotoEditorForm : Form
         hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,27);
         AddRow(stack,hueShift,25);AddRow(stack,hueSat,25);AddRow(stack,hueLight,25);AddRow(stack,hueOverlap,25);
         AddRow(stack,Heading("Advanced adjustments"),20);
-        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness}) AddRow(stack,slider,25);
+        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) AddRow(stack,slider,25);
         tips.SetToolTip(hdr,"Single-image HDR look: tonal compression and local detail. Not true HDR capture.");
         tips.SetToolTip(sharpness,"Luminance sharpening; preserves alpha. Full-resolution output uses the native pixel grid.");
         // Absorb unused height without stretching the final slider.
@@ -4277,7 +4387,7 @@ sealed class SakiPhotoEditorForm : Form
         hueShift.ValueChanged += delegate { StoreHue(); }; hueSat.ValueChanged += delegate { StoreHue(); };hueLight.ValueChanged += delegate { StoreHue(); };
         hueOverlap.ValueChanged += delegate { QueueRender(); };
         strength.Enabled=false;
-        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure,temperature,highlights,shadows,vibrance,hdr,sharpness}) s.ValueChanged += delegate { QueueRender(); };
+        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure,temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) s.ValueChanged += delegate { QueueRender(); };
         black.ValueChanged += delegate { if(black.Value>=white.Value)white.Value=black.Value+1;QueueRender(); };
         white.ValueChanged += delegate { if(white.Value<=black.Value)black.Value=white.Value-1;QueueRender(); };
         curve.CurveChanged += delegate { QueueRender(); };
@@ -4299,8 +4409,8 @@ sealed class SakiPhotoEditorForm : Form
     {
         return new SakiPhotoSettings { Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
             Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=curve.Snapshot(),
-            Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,
-            Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
+            Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,Clarity=clarity.Value,Dehaze=dehaze.Value,NoiseReduction=noiseReduction.Value,
+            Grain=photogramGrain,Vignette=photogramVignette,Bloom=photogramBloom,FilmIso=filmIso,GrainSize=grainSize,GrainRoughness=grainRoughness,Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
     }
     void SetPreset(SakiPhotoPreset p,SakiCube lut)
     {
@@ -4311,7 +4421,8 @@ sealed class SakiPhotoEditorForm : Form
     {
         updating=true;
         try { SetPreset(null,null);strength.Value=100;black.Value=0;white.Value=255;gamma.Value=10;brightness.Value=contrast.Value=saturation.Value=exposure.Value=0;curve.ResetAll();
-            temperature.Value=highlights.Value=shadows.Value=vibrance.Value=hdr.Value=sharpness.Value=0;
+            temperature.Value=highlights.Value=shadows.Value=vibrance.Value=hdr.Value=sharpness.Value=clarity.Value=dehaze.Value=noiseReduction.Value=0;
+            photogramGrain=photogramVignette=photogramBloom=0;filmIso=400;grainSize=35;grainRoughness=50;
             Array.Clear(hueValues,0,7);Array.Clear(hueSatValues,0,7);Array.Clear(hueLightValues,0,7);hueRange.SelectedIndex=0;hueRangeIndex=0;hueShift.Value=hueSat.Value=hueLight.Value=hueOverlap.Value=0; }
         finally { updating=false; }
         QueueRender();
@@ -4369,23 +4480,29 @@ sealed class SakiPhotoEditorForm : Form
     void BrowsePresets()
     {
         if(activeTile<0||originals[activeTile]==null){MessageBox.Show(this,"Select a readable preview image first.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
-        SakiPhotoSettings original=Snapshot();
-        int originalStrength=strength.Value;
-        bool originalBefore=before.Checked;
+        SakiPhotoSettings original=Snapshot();bool originalBefore=before.Checked;
         using(SakiPhotoPresetForm gallery=new SakiPhotoPresetForm(originals[activeTile],original,importedLuts)) {
-            gallery.PresetChanged += PreviewPreset;
-            if(gallery.ShowDialog(this)!=DialogResult.OK) {
-                updating=true;
-                try {SetPreset(original.Preset,original.Lut);strength.Value=originalStrength;before.Checked=originalBefore;}
-                finally {updating=false;}
-                QueueRender();
-            }
+            gallery.LookChanged += PreviewLook;
+            if(gallery.ShowDialog(this)==DialogResult.OK)PreviewLook(gallery.ResultSettings);
+            else RestoreLook(original,originalBefore);
         }
     }
-    void PreviewPreset(SakiPhotoPreset p,SakiCube lut)
+    void CopyFilmSettings(SakiPhotoSettings look)
+    {
+        photogramGrain=look.Grain;photogramVignette=look.Vignette;photogramBloom=look.Bloom;
+        filmIso=look.FilmIso;grainSize=look.GrainSize;grainRoughness=look.GrainRoughness;
+    }
+    void PreviewLook(SakiPhotoSettings look)
     {
         updating=true;
-        try {SetPreset(p,lut);if(strength.Enabled&&strength.Value==0)strength.Value=100;before.Checked=false;}
+        try {SetPreset(look.Preset,look.Lut);CopyFilmSettings(look);strength.Value=(int)Math.Round(look.Strength*100);before.Checked=false;}
+        finally {updating=false;}
+        QueueRender();
+    }
+    void RestoreLook(SakiPhotoSettings look,bool showOriginals)
+    {
+        updating=true;
+        try {SetPreset(look.Preset,look.Lut);CopyFilmSettings(look);strength.Value=(int)Math.Round(look.Strength*100);before.Checked=showOriginals;}
         finally {updating=false;}
         QueueRender();
     }
@@ -4452,6 +4569,7 @@ sealed class SakiPhotoLargePreview : Form
         internal int Index,Revision;
         internal string Key,Path;
         internal SakiPhotoEngine Engine;
+        internal Bitmap Rendered;
     }
     internal SakiPhotoLargePreview(List<string> files,SakiPreviewCache images,int resolution,Action<int> navigate)
     {
@@ -4516,12 +4634,12 @@ sealed class SakiPhotoLargePreview : Form
     {
         PreviewRequest request=(PreviewRequest)e.Argument;
         using(Bitmap source=Program.SakiPhotoThumbnail(request.Path,maxSide))
-            e.Result=request.Engine==null?new Bitmap(source):request.Engine.Render(source);
+            request.Rendered=request.Engine==null?new Bitmap(source):request.Engine.Render(source);
     }
     void ImageReady(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e)
     {
-        Bitmap result=e.Error==null&&!e.Cancelled?e.Result as Bitmap:null;
         PreviewRequest done=loading;loading=null;
+        Bitmap result=done.Rendered;done.Rendered=null;
         if(finished){if(result!=null)result.Dispose();worker.Dispose();return;}
         if(done.Revision==revision&&result!=null)
         {
@@ -4551,92 +4669,185 @@ sealed class SakiPhotoPresetForm : Form
     readonly Bitmap sample;
     readonly SakiPhotoSettings settings;
     readonly List<SakiCube> luts;
-    readonly TabControl tabs=new TabControl {Dock=DockStyle.Fill};
-    readonly bool[] built=new bool[4];
-    FlowLayoutPanel lutFlow;
+    readonly TabControl tabs=new TabControl {Dock=DockStyle.Top};
+    readonly TableLayoutPanel grid=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=2,Margin=Padding.Empty,AutoScroll=false};
     readonly Label selectedLook=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
-    internal event Action<SakiPhotoPreset,SakiCube> PresetChanged;
-    internal SakiPhotoPreset SelectedPreset {get;private set;}
-    internal SakiCube SelectedLut {get;private set;}
+    readonly Label pageInfo=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter};
+    readonly Button previous=new Button {Text="< Previous",Dock=DockStyle.Fill};
+    readonly Button next=new Button {Text="Next >",Dock=DockStyle.Fill};
+    readonly Button import=new Button {Text="Import .cube...",Dock=DockStyle.Fill};
+    readonly SakiPhotoSlider gramVignette=new SakiPhotoSlider("Vignette",0,100,0,1);
+    readonly SakiPhotoSlider gramGrain=new SakiPhotoSlider("Film grain",0,100,0,1);
+    readonly SakiPhotoSlider gramBloom=new SakiPhotoSlider("Bloom",0,100,0,1);
+    readonly SakiPhotoSlider gramSize=new SakiPhotoSlider("Grain size",0,100,35,1);
+    readonly SakiPhotoSlider gramRoughness=new SakiPhotoSlider("Roughness",0,100,50,1);
+    readonly ComboBox iso=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    readonly System.Windows.Forms.Timer refresh=new System.Windows.Forms.Timer {Interval=160};
+    readonly TableLayoutPanel root=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Padding=new Padding(8),AutoScroll=false};
+    readonly PictureBox selectedPreview=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(240,240,240)};
+    int page;
+    const int PageSize=8;
+    bool ready,disposed;
+    internal event Action<SakiPhotoSettings> LookChanged;
+    internal SakiPhotoSettings ResultSettings {get{return settings.Copy();}}
     internal SakiPhotoPresetForm(Bitmap original,SakiPhotoSettings current,List<SakiCube> imported)
     {
-        settings=current;luts=imported;SelectedPreset=current.Preset;SelectedLut=current.Lut;
-        sample=new Bitmap(original,new Size(Math.Max(1,(int)(original.Width*150.0/Math.Max(original.Width,original.Height))),Math.Max(1,(int)(original.Height*150.0/Math.Max(original.Width,original.Height)))));
+        settings=current.Copy();luts=imported;
+        double scale=Math.Min(1,240.0/Math.Max(original.Width,original.Height));
+        sample=new Bitmap(original,new Size(Math.Max(1,(int)(original.Width*scale)),Math.Max(1,(int)(original.Height*scale))));
         Text="SAKI | PhotoGRAM/Absolute CINEMA!";StartPosition=FormStartPosition.CenterParent;BackColor=Color.White;Font=new Font("Segoe UI",9f);AutoScaleMode=AutoScaleMode.Font;
-        Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;ClientSize=new Size(Math.Min(1040,work.Width-60),Math.Min(700,work.Height-90));MinimumSize=new Size(540,360);
-        foreach(string name in new[]{"PhotoGRAM (24)","Absolute CINEMA Lab (40)","Analog / Vintage (30)","LUTs (.cube)"})tabs.TabPages.Add(new TabPage(name){BackColor=Color.White});
-        Panel footer=new Panel {Dock=DockStyle.Bottom,Height=42,Padding=new Padding(6)};
-        Button none=new Button {Text="None / Original",Dock=DockStyle.Left,Width=145};none.Click += delegate {Choose(null,null);};
-        Button cancel=new Button {Text="Cancel",Dock=DockStyle.Right,Width=90,DialogResult=DialogResult.Cancel};CancelButton=cancel;
-        Button ok=new Button {Text="OK",Dock=DockStyle.Right,Width=90,DialogResult=DialogResult.OK,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
-        ok.FlatAppearance.BorderSize=0;AcceptButton=ok;
-        UpdateSelectedLook();
-        footer.Controls.Add(selectedLook);footer.Controls.Add(none);footer.Controls.Add(ok);footer.Controls.Add(cancel);Controls.Add(tabs);Controls.Add(footer);
-        int index=current.Lut!=null?3:Array.IndexOf(SakiPhotoPresets.Analog,current.Preset)>=0?2:Array.IndexOf(SakiPhotoPresets.Cinema,current.Preset)>=0?1:0;
-        tabs.SelectedIndex=index;tabs.SelectedIndexChanged += delegate {BuildTab(tabs.SelectedIndex);};Shown += delegate {BuildTab(tabs.SelectedIndex);};
+        Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
+        ClientSize=new Size(Math.Min(1040,work.Width-60),Math.Min(720,work.Height-70));MinimumSize=new Size(720,480);
+        BuildLayout();WireEvents();
+        tabs.SelectedIndex=current.Lut!=null?3:Array.IndexOf(SakiPhotoPresets.Analog,current.Preset)>=0?2:Array.IndexOf(SakiPhotoPresets.Cinema,current.Preset)>=0?1:0;
+        Shown += delegate {ready=true;ChangeTab();};
     }
-    static FlowLayoutPanel Flow(){return new FlowLayoutPanel {Dock=DockStyle.Fill,AutoScroll=true,WrapContents=true,Padding=new Padding(8),BackColor=Color.White};}
-    void BuildTab(int index)
+    void BuildLayout()
     {
-        if(index<0||built[index])return;built[index]=true;UseWaitCursor=true;
+        foreach(string name in new[]{"PhotoGRAM (24)","Absolute CINEMA Lab (40)","Analog / Vintage (30)","LUTs (.cube)"})tabs.TabPages.Add(new TabPage(name));
+        // Tabs are the existing category selector, not new adjustment tabs.
+        tabs.Dock=DockStyle.Fill;tabs.Appearance=TabAppearance.Buttons;
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));root.RowStyles.Add(new RowStyle(SizeType.Absolute,110));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.Absolute,33));root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
+        root.Controls.Add(tabs,0,0);root.Controls.Add(BuildFilmControls(),0,1);
+        for(int c=0;c<4;c++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
+        for(int r=0;r<2;r++)grid.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+        root.Controls.Add(grid,0,2);root.Controls.Add(BuildPager(),0,3);root.Controls.Add(BuildFooter(),0,4);Controls.Add(root);
+    }
+    Control BuildFilmControls()
+    {
+        TableLayoutPanel panel=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=3,RowCount=3,Margin=new Padding(0,3,0,3)};
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,112));
+        for(int i=0;i<3;i++)panel.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));
+        gramVignette.Value=settings.Vignette;gramGrain.Value=settings.Grain;gramBloom.Value=settings.Bloom;gramSize.Value=settings.GrainSize;gramRoughness.Value=settings.GrainRoughness;
+        panel.Controls.Add(gramVignette,0,0);panel.Controls.Add(gramBloom,0,1);panel.Controls.Add(gramGrain,0,2);
+        panel.Controls.Add(gramSize,1,0);panel.Controls.Add(gramRoughness,1,1);
+        TableLayoutPanel isoLine=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        isoLine.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,112));isoLine.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        isoLine.Controls.Add(new Label {Text="Film ISO (sim.)",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft},0,0);
+        iso.Items.AddRange(new object[]{100,200,400,800,1600,3200});iso.SelectedItem=settings.FilmIso;if(iso.SelectedIndex<0)iso.SelectedIndex=2;
+        isoLine.Controls.Add(iso,1,0);panel.Controls.Add(isoLine,1,2);
+        panel.Controls.Add(selectedPreview,2,0);panel.SetRowSpan(selectedPreview,3);
+        galleryTips.SetToolTip(iso,"Film grain profile, not camera sensitivity. Set Film grain above zero to see the effect.");
+        return panel;
+    }
+    Control BuildPager()
+    {
+        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));
+        bar.Controls.Add(previous,0,0);bar.Controls.Add(pageInfo,1,0);bar.Controls.Add(import,2,0);bar.Controls.Add(next,3,0);return bar;
+    }
+    Control BuildFooter()
+    {
+        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,145));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));
+        Button none=new Button {Text="None / Original",Dock=DockStyle.Fill};none.Click += delegate {Choose(null,null);};
+        Button cancel=new Button {Text="Cancel",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel};CancelButton=cancel;
+        Button ok=new Button {Text="OK",Dock=DockStyle.Fill,DialogResult=DialogResult.OK,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+        ok.FlatAppearance.BorderSize=0;AcceptButton=ok;
+        bar.Controls.Add(none,0,0);bar.Controls.Add(selectedLook,1,0);bar.Controls.Add(cancel,2,0);bar.Controls.Add(ok,3,0);return bar;
+    }
+    void WireEvents()
+    {
+        tabs.SelectedIndexChanged += delegate {if(ready)ChangeTab();};
+        previous.Click += delegate {if(page>0){page--;RenderPage();}};
+        next.Click += delegate {if((page+1)*PageSize<Count){page++;RenderPage();}};
+        import.Click += delegate {ImportLuts();};
+        foreach(SakiPhotoSlider slider in new[]{gramVignette,gramGrain,gramBloom,gramSize,gramRoughness})slider.ValueChanged += delegate {FilmChanged();};
+        iso.SelectedIndexChanged += delegate {FilmChanged();};
+        refresh.Tick += delegate {refresh.Stop();RenderPage();};
+    }
+    SakiPhotoPreset[] Presets {get{return tabs.SelectedIndex==0?SakiPhotoPresets.Instagram:tabs.SelectedIndex==1?SakiPhotoPresets.Cinema:SakiPhotoPresets.Analog;}}
+    int Count {get{return tabs.SelectedIndex==3?luts.Count:Presets.Length;}}
+    void ChangeTab()
+    {
+        page=0;refresh.Stop();bool photo=tabs.SelectedIndex==0;
+        root.GetControlFromPosition(0,1).Visible=photo;root.RowStyles[1].Height=photo?110:0;
+        import.Visible=tabs.SelectedIndex==3;RenderPage();
+    }
+    void FilmChanged()
+    {
+        if(!ready)return;
+        settings.Vignette=gramVignette.Value;settings.Grain=gramGrain.Value;settings.Bloom=gramBloom.Value;
+        settings.GrainSize=gramSize.Value;settings.GrainRoughness=gramRoughness.Value;settings.FilmIso=(int)iso.SelectedItem;
+        NotifyLook();refresh.Stop();refresh.Start();
+    }
+    void ClearTiles()
+    {
+        foreach(PictureBox photo in pictures){Image old=photo.Image;photo.Image=null;if(old!=null)old.Dispose();}
+        pictures.Clear();while(grid.Controls.Count>0){Control c=grid.Controls[0];grid.Controls.Remove(c);c.Dispose();}
+    }
+    void RenderPage()
+    {
+        refresh.Stop();ClearTiles();grid.SuspendLayout();UseWaitCursor=true;
         try {
-            FlowLayoutPanel flow=Flow();TabPage tab=tabs.TabPages[index];tab.Controls.Add(flow);
-            if(index==3) {
-                lutFlow=flow;
-                Button import=new Button {Text="Import .cube files...",Dock=DockStyle.Top,Height=38,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};import.FlatAppearance.BorderSize=0;
-                import.Click += delegate {ImportLuts();};tab.Controls.Add(import);
-                foreach(SakiCube lut in luts)AddTile(flow,null,lut);
-            } else {
-                SakiPhotoPreset[] set=index==0?SakiPhotoPresets.Instagram:index==1?SakiPhotoPresets.Cinema:SakiPhotoPresets.Analog;
-                flow.SuspendLayout();try{foreach(SakiPhotoPreset p in set)AddTile(flow,p,null);}finally{flow.ResumeLayout();}
+            int count=Count;page=Math.Min(page,Math.Max(0,(count-1)/PageSize));int first=page*PageSize;
+            for(int i=first;i<Math.Min(count,first+PageSize);i++) {
+                SakiPhotoPreset p=tabs.SelectedIndex==3?null:Presets[i];SakiCube lut=tabs.SelectedIndex==3?luts[i]:null;
+                AddTile(p,lut,i-first);
             }
-        } finally {UseWaitCursor=false;}
+            previous.Enabled=page>0;next.Enabled=first+PageSize<count;
+            pageInfo.Text=count==0?"No LUTs imported":(first+1)+"–"+Math.Min(first+PageSize,count)+" / "+count;
+            UpdateSelectedLook();
+        } finally {grid.ResumeLayout(true);UseWaitCursor=false;}
+    }
+    SakiPhotoSettings Recipe(SakiPhotoPreset p,SakiCube lut)
+    {
+        SakiPhotoSettings recipe=settings.Copy();recipe.Preset=p;recipe.Lut=lut;
+        if((p!=null||lut!=null)&&recipe.Strength==0)recipe.Strength=1;
+        return recipe;
+    }
+    void AddTile(SakiPhotoPreset p,SakiCube lut,int index)
+    {
+        string name=p!=null?p.Name:lut.Name;
+        Panel tile=new Panel {Dock=DockStyle.Fill,Margin=new Padding(4),BorderStyle=BorderStyle.FixedSingle,Cursor=Cursors.Hand};
+        PictureBox photo=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(240,240,240),Cursor=Cursors.Hand};
+        try {photo.Image=new SakiPhotoEngine(Recipe(p,lut)).Render(sample);}catch(Exception ex){galleryTips.SetToolTip(photo,ex.Message);}
+        pictures.Add(photo);
+        Button label=new Button {Text=name,Dock=DockStyle.Bottom,Height=34,FlatStyle=FlatStyle.Flat,BackColor=Color.White};label.FlatAppearance.BorderSize=0;
+        galleryTips.SetToolTip(label,name);photo.Click += delegate {Choose(p,lut);};label.Click += delegate {Choose(p,lut);};tile.Click += delegate {Choose(p,lut);};
+        tile.Controls.Add(photo);tile.Controls.Add(label);grid.Controls.Add(tile,index%4,index/4);
+    }
+    void UpdateSelectedLook()
+    {
+        string name=settings.Preset!=null?settings.Preset.Name:settings.Lut!=null?settings.Lut.Name:"None / Original";
+        selectedLook.Text="Selected: "+name+" | OK to confirm";
+        if(tabs.SelectedIndex!=0)return;
+        try {Bitmap image=new SakiPhotoEngine(settings).Render(sample);Image old=selectedPreview.Image;selectedPreview.Image=image;if(old!=null)old.Dispose();}
+        catch(Exception ex){selectedLook.Text="Preview error: "+ex.Message;}
+    }
+    void NotifyLook()
+    {
+        Action<SakiPhotoSettings> handler=LookChanged;if(handler!=null)handler(settings.Copy());
+    }
+    void Choose(SakiPhotoPreset p,SakiCube lut)
+    {
+        settings.Preset=p;settings.Lut=lut;if((p!=null||lut!=null)&&settings.Strength==0)settings.Strength=1;
+        UpdateSelectedLook();NotifyLook();
     }
     void ImportLuts()
     {
         using(OpenFileDialog dlg=new OpenFileDialog {Filter="Cube LUT (*.cube)|*.cube",Multiselect=true,CheckFileExists=true,Title="Import color lookup tables"}) {
             if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-            List<string> errors=new List<string>();UseWaitCursor=true;
-            try {foreach(string path in dlg.FileNames) {
+            List<string> errors=new List<string>();int initial=luts.Count;
+            foreach(string path in dlg.FileNames) {
                 if(luts.Count>=32){errors.Add("Maximum 32 imported LUTs per editor session.");break;}
                 try {
                     SakiCube lut=SakiCube.Load(path);long memory=lut.MemoryBytes;foreach(SakiCube old in luts)memory+=old.MemoryBytes;
                     if(memory>128L*1024*1024)throw new InvalidDataException("Imported LUT memory limit reached (128 MB).");
-                    AddTile(lutFlow,null,lut);luts.Add(lut);
-                }
-                catch(Exception ex){errors.Add(Path.GetFileName(path)+": "+ex.Message);}
-            }}finally{UseWaitCursor=false;}
+                    luts.Add(lut);
+                } catch(Exception ex){errors.Add(Path.GetFileName(path)+": "+ex.Message);}
+            }
+            if(luts.Count>initial)page=initial/PageSize;RenderPage();
             if(errors.Count>0)Program.MostrarRelatorioLote("SAKI | LUT import","Some LUTs could not be imported.",errors);
         }
     }
-    void AddTile(FlowLayoutPanel flow,SakiPhotoPreset p,SakiCube lut)
+    protected override void Dispose(bool disposing)
     {
-        string name=p!=null?p.Name:lut.Name;
-        SakiPhotoSettings recipe=new SakiPhotoSettings {Preset=p,Lut=lut,UseGpu=settings.UseGpu,Strength=settings.Strength>0?settings.Strength:1,Black=settings.Black,White=settings.White,Gamma=settings.Gamma,
-            Brightness=settings.Brightness,Contrast=settings.Contrast,Saturation=settings.Saturation,Exposure=settings.Exposure,Curves=settings.Curves,
-            Temperature=settings.Temperature,Highlights=settings.Highlights,Shadows=settings.Shadows,Vibrance=settings.Vibrance,Hdr=settings.Hdr,Sharpness=settings.Sharpness,
-            Hue=settings.Hue,HueSat=settings.HueSat,HueLight=settings.HueLight,HueOverlap=settings.HueOverlap};
-        Bitmap rendered=new SakiPhotoEngine(recipe).Render(sample);
-        Panel tile=new Panel {Width=166,Height=165,Margin=new Padding(5),BorderStyle=BorderStyle.FixedSingle,Cursor=Cursors.Hand};
-        PictureBox photo=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(240,240,240),Cursor=Cursors.Hand,Image=rendered};
-        pictures.Add(photo);
-        Button label=new Button {Text=name,Dock=DockStyle.Bottom,Height=37,FlatStyle=FlatStyle.Flat,BackColor=Color.White};label.FlatAppearance.BorderSize=0;
-        galleryTips.SetToolTip(label,name);galleryTips.SetToolTip(photo,name);
-        photo.Click += delegate {Choose(p,lut);};label.Click += delegate {Choose(p,lut);};tile.Click += delegate {Choose(p,lut);};
-        tile.Controls.Add(photo);tile.Controls.Add(label);flow.Controls.Add(tile);
+        if(disposing&&!disposed){disposed=true;ready=false;refresh.Stop();refresh.Dispose();ClearTiles();Image old=selectedPreview.Image;selectedPreview.Image=null;if(old!=null)old.Dispose();sample.Dispose();galleryTips.Dispose();}
+        base.Dispose(disposing);
     }
-    void UpdateSelectedLook()
-    {
-        string name=SelectedPreset!=null?SelectedPreset.Name:SelectedLut!=null?SelectedLut.Name:"None / Original";
-        selectedLook.Text="Selected: "+name+" | OK to confirm";
-    }
-    void Choose(SakiPhotoPreset p,SakiCube lut)
-    {
-        SelectedPreset=p;SelectedLut=lut;UpdateSelectedLook();
-        Action<SakiPhotoPreset,SakiCube> changed=PresetChanged;
-        if(changed!=null)changed(p,lut);
-    }
-    protected override void Dispose(bool disposing){if(disposing){foreach(PictureBox p in pictures){Image img=p.Image;p.Image=null;if(img!=null)img.Dispose();}pictures.Clear();sample.Dispose();galleryTips.Dispose();}base.Dispose(disposing);}
 }
 
 // Standalone .cube reader: red varies fastest, followed by green and blue.
