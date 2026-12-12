@@ -169,7 +169,7 @@ class Program
                 using (RegistryKey shellKey = key.CreateSubKey("shell"))
                 {
                     // Remove only the known legacy SAKI entries, not unrelated shell verbs.
-                    foreach (string legacy in new string[] { "0_View", "1_Converter", "2_Redimensionar", "2a_ResizeAI", "2b_ASCIIArt", "2c_PixelArt", "2d_Collage", "2e_PhotoEditor", "3_Rotacionar", "4_Renomear", "5_Sobre" })
+                    foreach (string legacy in new string[] { "0_View", "1_Converter", "2_Redimensionar", "2a_ResizeAI", "2b_ASCIIArt", "2c_PixelArt", "2d_Collage", "2e_PhotoEditor", "3_Rotacionar", "4_Renomear", "5_Sobre", "09a_Colorize" })
                     {
                         try { shellKey.DeleteSubKeyTree(legacy, false); }
                         catch (Exception ex) { avisos.Add("Legacy menu: " + legacy + ": " + ex.Message); }
@@ -184,7 +184,6 @@ class Program
                     ConfigurarItemMenu(shellKey, "07_Resize", "📐 Resize for Web", "", string.Format("\"{0}\" -resize \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "08_Rotate", "🌀 Rotate", "", string.Format("\"{0}\" -rotate \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "09_ASCII", "₪ Create ASCII Art", "", string.Format("\"{0}\" -asciiart \"%1\"", exePath), avisos);
-                    ConfigurarItemMenu(shellKey, "09a_Colorize", "🎨 Colorize B&W", "", string.Format("\"{0}\" -colorize \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "10_About", "ℹ About", "", string.Format("\"{0}\" -about \"%1\"", exePath), avisos);
                 }
             }
@@ -305,8 +304,7 @@ class Program
             case "-asciiart": AbrirJanelaASCIIArt(arquivos); break;
             case "-pixelart": AbrirJanelaPixelArt(arquivos); break;
             case "-collage": using (SakiCollageForm collage = new SakiCollageForm(arquivos)) { collage.ShowDialog(); } break;
-            case "-photoedit": AbrirJanelaEdicaoFotos(arquivos); break;
-            case "-colorize": AbrirColorizacao(arquivos); break;
+            case "-photoedit": case "-colorize": AbrirJanelaEdicaoFotos(arquivos); break; // Legacy command opens the editor.
             case "-rotate": ProcessarRotacao(arquivos); break;
             case "-rename": AbrirJanelaRenomear(arquivos); break;
         }
@@ -850,50 +848,6 @@ class Program
         catch (Exception ex) { falhas.Add(caminho + ": " + ex.Message); }
     }
 
-    static void AbrirColorizacao(List<string> arquivos)
-    {
-        List<string> errors=new List<string>();int saved=0;
-        for(int i=0;i<arquivos.Count;i++) {
-            try {
-                using(SakiColorizeForm form=new SakiColorizeForm(arquivos[i],i+1,arquivos.Count)) {
-                    DialogResult result=form.ShowDialog();
-                    if(result==DialogResult.OK)saved++;
-                    else if(result!=DialogResult.Ignore)break;
-                }
-            }catch(Exception ex){errors.Add(arquivos[i]+": "+ex.Message);}
-        }
-        if(errors.Count>0)MostrarRelatorioLote("SAKI | Colorize B&W","Saved: "+saved+" / "+arquivos.Count,errors);
-    }
-
-    internal static string SakiSaveColorized(SakiColorSource snapshot,SakiColorGrid grid,int intensity,Func<bool> cancel,Action<int> progress)
-    {
-        string path=snapshot.Path;
-        string folder=Path.GetDirectoryName(path),temp=null;
-        try {
-            using(FileStream stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
-                if(stream.Length!=snapshot.Length||File.GetLastWriteTimeUtc(path).Ticks!=snapshot.LastWriteTicks)
-                    throw new IOException("Source changed since the preview. Reopen the photograph.");
-                using(Image source=LerImagemConversao(stream)) {
-                    VerificarImagemEstatica(source);OrientarFotoEdicao(source);
-                    using(Bitmap output=new Bitmap(source.Width,source.Height,PixelFormat.Format32bppArgb)) {
-                        using(Graphics g=Graphics.FromImage(output)) {
-                            g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
-                            g.DrawImage(source,new Rectangle(0,0,output.Width,output.Height),0,0,source.Width,source.Height,GraphicsUnit.Pixel);
-                        }
-                        SakiColorRender.CheckCancel(cancel);progress(15);
-                        SakiColorRender.FullResolution(output,grid,intensity,cancel);progress(75);
-                        GravarFotoEditada(output,folder,ImageFormat.Png,ref temp);progress(95);
-                    }
-                }
-            }
-            SakiColorRender.CheckCancel(cancel);
-            string destination=Path.Combine(folder,Path.GetFileNameWithoutExtension(path)+"_colorized.png");
-            string saved=MoverConversaoSemSobrescrever(temp,destination);temp=null;progress(100);return saved;
-        }finally {
-            if(temp!=null)File.Delete(temp);
-        }
-    }
-
     // Batch Photo Editor: the source files are never moved, overwritten or deleted.
     static void AbrirJanelaEdicaoFotos(List<string> arquivos)
     {
@@ -1001,7 +955,7 @@ class Program
                     using (Image source = LerImagemConversao(stream)) {
                         VerificarImagemEstatica(source);
                         OrientarFotoEdicao(source);
-                        using (Bitmap edited = engine.Render(source))
+                        using (Bitmap edited = engine.Render(source,file))
                             GravarFotoEditada(edited, folder, format, ref temp);
                     }
                     MoverConversaoSemSobrescrever(temp, destination);
@@ -3414,6 +3368,7 @@ sealed class SakiPhotoSettings
     internal double Exposure;
     internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness, Clarity, Dehaze, NoiseReduction, Grain, Vignette, Bloom;
     internal int GrainSize=35, GrainRoughness=50, FilmIso=400;
+    internal Dictionary<string,SakiColorRecipe> Colorizations;
     internal SakiPhotoSettings Copy() { return (SakiPhotoSettings)MemberwiseClone(); }
     internal byte[][] Curves;
 }
@@ -3603,7 +3558,7 @@ sealed class SakiPhotoEngine
         double n=((seed&65535)/65535.0-.5)*2*grain*255;
         r=Clip((int)Math.Round(r*shade+n));g=Clip((int)Math.Round(g*shade+n));b=Clip((int)Math.Round(b*shade+n));
     }
-    internal Bitmap Render(Image source)
+    internal Bitmap Render(Image source,string path=null)
     {
         Bitmap output = new Bitmap(source.Width,source.Height,PixelFormat.Format32bppArgb);
         try {
@@ -3611,16 +3566,24 @@ sealed class SakiPhotoEngine
                 g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 g.DrawImage(source,new Rectangle(0,0,output.Width,output.Height),0,0,source.Width,source.Height,GraphicsUnit.Pixel);
             }
+            bool colorized=ApplyColorization(output,path);
             BitmapData data = output.LockBits(new Rectangle(0,0,output.Width,output.Height),ImageLockMode.ReadWrite,PixelFormat.Format32bppArgb);
             try {
                 Backend="CPU";BackendDetail="CPU multicore";
                 Size frame=output.Size;
                 if(!TryGpu(data,frame))RenderRows(data,frame);
+                if(colorized)BackendDetail += " + CPU multicore (colorization)";
                 if(SakiPhotoDetail.Apply(data,frame,detailSettings))
                     BackendDetail += " + CPU multicore (detail / film effects)";
             } finally { output.UnlockBits(data); }
             return output;
         } catch { output.Dispose(); throw; }
+    }
+    bool ApplyColorization(Bitmap output,string path)
+    {
+        SakiColorRecipe recipe;
+        if(path==null||detailSettings.Colorizations==null||!detailSettings.Colorizations.TryGetValue(path,out recipe))return false;
+        recipe.Apply(output);return true;
     }
     // Each worker owns its row buffer; the locked bitmap is never used via GDI+ on worker threads.
     void RenderRows(BitmapData data,Size frame)
@@ -4299,6 +4262,8 @@ sealed class SakiPhotoEditorForm : Form
     SakiPhotoControlStack primaryControls,secondaryControls;
     bool arrangingControls;
     SakiPhotoLargePreview largePreview;
+    readonly Dictionary<string,SakiColorRecipe> colorizations=new Dictionary<string,SakiColorRecipe>(StringComparer.OrdinalIgnoreCase);
+    readonly Button colorize=new Button {Text="Smart Colorization",Enabled=false,Dock=DockStyle.Fill,Margin=new Padding(4,8,4,4)};
     internal SakiPhotoSettings Settings { get; private set; }
 
     internal SakiPhotoEditorForm(List<string> files)
@@ -4325,16 +4290,18 @@ sealed class SakiPhotoEditorForm : Form
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,340)); body.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         body.Controls.Add(BuildPreview(),0,0); body.Controls.Add(BuildControls(),1,0);
         root.Controls.Add(body,0,0);
-        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=4,RowCount=1 };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
+        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=5,RowCount=1 };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,168)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
         Label info=new Label { Text="New edited copies. Originals kept. Full resolution; metadata is not copied.",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,ForeColor=Color.DimGray,AutoEllipsis=true };
         Button cancel=new Button { Text="Cancel",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel,Margin=new Padding(4,8,4,4) };
         Button reset=new Button { Text="Reset all adjustments",Dock=DockStyle.Fill,Margin=new Padding(4,8,4,4),DialogResult=DialogResult.None };
         reset.Click += delegate { ResetAll(); };
+        colorize.Click += delegate { OpenColorizer(); };
+        tips.SetToolTip(colorize,"Colorize the selected photograph. Other photographs keep their own settings.");
         Button apply=new Button { Text="OK - Apply to all ("+paths.Count+")",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,30,83),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(4,8,4,4) };
         apply.FlatAppearance.BorderSize=0;
         apply.Click += delegate { Settings=Snapshot(); DialogResult=DialogResult.OK; Close(); };
-        footer.Controls.Add(info,0,0); footer.Controls.Add(cancel,1,0); footer.Controls.Add(reset,2,0); footer.Controls.Add(apply,3,0); root.Controls.Add(footer,0,1);
+        footer.Controls.Add(info,0,0); footer.Controls.Add(cancel,1,0); footer.Controls.Add(colorize,2,0); footer.Controls.Add(reset,3,0); footer.Controls.Add(apply,4,0); root.Controls.Add(footer,0,1);
         Controls.Add(root); CancelButton=cancel;
         body.SizeChanged += delegate { ArrangeControls(); };
     }
@@ -4495,7 +4462,7 @@ sealed class SakiPhotoEditorForm : Form
     }
     SakiPhotoSettings Snapshot()
     {
-        return new SakiPhotoSettings { Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
+        return new SakiPhotoSettings { Colorizations=new Dictionary<string,SakiColorRecipe>(colorizations,StringComparer.OrdinalIgnoreCase),Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
             Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=curve.Snapshot(),
             Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,Clarity=clarity.Value,Dehaze=dehaze.Value,NoiseReduction=noiseReduction.Value,
             Grain=photogramGrain,Vignette=photogramVignette,Bloom=photogramBloom,FilmIso=filmIso,GrainSize=grainSize,GrainRoughness=grainRoughness,Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
@@ -4513,7 +4480,7 @@ sealed class SakiPhotoEditorForm : Form
             photogramGrain=photogramVignette=photogramBloom=0;filmIso=400;grainSize=35;grainRoughness=50;
             Array.Clear(hueValues,0,7);Array.Clear(hueSatValues,0,7);Array.Clear(hueLightValues,0,7);hueRange.SelectedIndex=0;hueRangeIndex=0;hueShift.Value=hueSat.Value=hueLight.Value=hueOverlap.Value=0; }
         finally { updating=false; }
-        QueueRender();
+        colorizations.Clear();UpdateSelection();QueueRender();
     }
     void InvalidateLargePreview() { previewRevision++;largeCache.Clear(); }
     void QueueRender() { if(updating||closed)return;InvalidateLargePreview();timer.Stop();timer.Start(); }
@@ -4550,6 +4517,8 @@ sealed class SakiPhotoEditorForm : Form
     void UpdateSelection()
     {
         for(int i=0;i<9;i++) {captions[i].BackColor=i==activeTile?Color.FromArgb(244,222,231):Color.White;captions[i].ForeColor=i==activeTile?Color.FromArgb(112,26,58):Color.DimGray;}
+        colorize.Enabled=activeTile>=0&&originals[activeTile]!=null;
+        colorize.Text=colorize.Enabled&&colorizations.ContainsKey(paths[page*9+activeTile])?"Edit Colorization":"Smart Colorization";
         selectionLabel.Text=activeTile<0?"No preview available on this page.":originals[activeTile]==null?"Selected photo could not be decoded.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click to select; double-click photo to enlarge.";
     }
     void RenderPreviews()
@@ -4558,7 +4527,7 @@ sealed class SakiPhotoEditorForm : Form
         SakiPhotoEngine engine=before.Checked?null:new SakiPhotoEngine(Snapshot());
         for(int i=0;i<9;i++) {
             if(originals[i]==null)continue;
-            try { Bitmap result=engine==null?new Bitmap(originals[i]):engine.Render(originals[i]); Image old=views[i].Image;views[i].Image=result;if(old!=null)old.Dispose(); }
+            try { Bitmap result=engine==null?new Bitmap(originals[i]):engine.Render(originals[i],paths[page*9+i]); Image old=views[i].Image;views[i].Image=result;if(old!=null)old.Dispose(); }
             catch(Exception ex) { tips.SetToolTip(views[i],ex.Message);selectionLabel.Text="Preview error: "+ex.Message; }
         }
         if(engine!=null&&engine.Backend!=null){
@@ -4567,15 +4536,41 @@ sealed class SakiPhotoEditorForm : Form
         } else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";}
         RefreshLargePreview();
     }
+    void OpenColorizer()
+    {
+        if(activeTile<0||originals[activeTile]==null)return;
+        string path=paths[page*9+activeTile];SakiColorRecipe previous;
+        colorizations.TryGetValue(path,out previous);
+        try {
+            using(SakiColorizeForm form=new SakiColorizeForm(path,previous)) {
+                if(form.ShowDialog(this)!=DialogResult.OK)return;
+                if(form.Result==null)colorizations.Remove(path);
+                else colorizations[path]=form.Result;
+            }
+            before.Checked=false;UpdateSelection();QueueRender();
+        }catch(Exception ex){MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);}
+    }
+    Bitmap PresetSample()
+    {
+        Bitmap sample=new Bitmap(originals[activeTile]);
+        try {
+            SakiColorRecipe recipe;
+            if(colorizations.TryGetValue(paths[page*9+activeTile],out recipe))recipe.Apply(sample);
+            return sample;
+        }catch{sample.Dispose();throw;}
+    }
     void BrowsePresets()
     {
         if(activeTile<0||originals[activeTile]==null){MessageBox.Show(this,"Select a readable preview image first.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
         SakiPhotoSettings original=Snapshot();bool originalBefore=before.Checked;
-        using(SakiPhotoPresetForm gallery=new SakiPhotoPresetForm(originals[activeTile],original,importedLuts)) {
-            gallery.LookChanged += PreviewLook;
-            if(gallery.ShowDialog(this)==DialogResult.OK)PreviewLook(gallery.ResultSettings);
-            else RestoreLook(original,originalBefore);
-        }
+        try {
+            using(Bitmap sample=PresetSample())
+            using(SakiPhotoPresetForm gallery=new SakiPhotoPresetForm(sample,original,importedLuts)) {
+                gallery.LookChanged += PreviewLook;
+                if(gallery.ShowDialog(this)==DialogResult.OK)PreviewLook(gallery.ResultSettings);
+                else RestoreLook(original,originalBefore);
+            }
+        }catch(Exception ex){RestoreLook(original,originalBefore);MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
     void CopyFilmSettings(SakiPhotoSettings look)
     {
@@ -4724,7 +4719,7 @@ sealed class SakiPhotoLargePreview : Form
     {
         PreviewRequest request=(PreviewRequest)e.Argument;
         using(Bitmap source=Program.SakiPhotoThumbnail(request.Path,maxSide))
-            request.Rendered=request.Engine==null?new Bitmap(source):request.Engine.Render(source);
+            request.Rendered=request.Engine==null?new Bitmap(source):request.Engine.Render(source,request.Path);
     }
     void ImageReady(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e)
     {
@@ -5900,6 +5895,34 @@ sealed class SakiColorSource
     }
 }
 
+sealed class SakiColorRecipe
+{
+    readonly SakiColorSource source;
+    internal readonly SakiColorGrid Grid;
+    internal readonly int Intensity,Edge;
+    readonly List<SakiColorMark> marks;
+    internal SakiColorRecipe(SakiColorSource file,SakiColorGrid grid,int intensity,int edge,List<SakiColorMark> strokes)
+    {source=file;Grid=grid;Intensity=intensity;Edge=edge;marks=CloneMarks(strokes);}
+    static List<SakiColorMark> CloneMarks(IEnumerable<SakiColorMark> strokes)
+    {
+        var copy=new List<SakiColorMark>();
+        foreach(SakiColorMark mark in strokes) {
+            var clone=new SakiColorMark(mark.Color,mark.Radius,mark.Points[0]);
+            clone.Points.Clear();clone.Points.AddRange(mark.Points);copy.Add(clone);
+        }
+        return copy;
+    }
+    internal List<SakiColorMark> RestoreMarks(){return CloneMarks(marks);}
+    internal void Validate()
+    {
+        FileInfo info=new FileInfo(source.Path);
+        if(info.Length!=source.Length||info.LastWriteTimeUtc.Ticks!=source.LastWriteTicks)
+            throw new IOException("Source changed since colorization. Reset the adjustments and reopen the photograph.");
+    }
+    internal void Apply(Bitmap image)
+    {Validate();SakiColorRender.FullResolution(image,Grid,Intensity,null);}
+}
+
 sealed class SakiColorPlane
 {
     internal readonly int Width, Height;
@@ -6314,6 +6337,8 @@ sealed class SakiColorCanvas : Control
     internal void Redo()
     {if(undone.Count==0)return;marks.Add(undone.Pop());Rebuild();}
     internal void ClearMarks(){marks.Clear();undone.Clear();Rebuild();}
+    internal List<SakiColorMark> CaptureMarks(){return new List<SakiColorMark>(marks);}
+    internal void RestoreMarks(IEnumerable<SakiColorMark> strokes){marks.Clear();marks.AddRange(strokes);undone.Clear();Rebuild();}
     void Rebuild(){SakiColorMask.Draw(mask,marks);Changed();}
     void Changed(){Mode=0;Invalidate();if(MarksChanged!=null)MarksChanged(this,EventArgs.Empty);}
     RectangleF ImageRect()
@@ -6376,30 +6401,43 @@ sealed class SakiColorizeForm : Form
     readonly SakiPhotoSlider edge=new SakiPhotoSlider("Edge protection",0,100,85,1);
     readonly Button ink=new Button{Text="Choose color...",Dock=DockStyle.Fill};
     readonly Button solve=new Button{Text="Colorize / Preview",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
-    readonly Button save=new Button{Text="Save PNG copy",Dock=DockStyle.Fill,Enabled=false};
+    readonly Button save=new Button{Text="Apply to photo",Dock=DockStyle.Fill,Enabled=false};
     readonly Button stop=new Button{Text="Cancel processing",Dock=DockStyle.Fill,Enabled=false};
-    readonly Button close=new Button{Text="Close / Stop batch",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel};
+    readonly Button close=new Button{Text="Cancel",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel};
     readonly Label status=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
     readonly ProgressBar progress=new ProgressBar{Dock=DockStyle.Fill,Minimum=0,Maximum=100};
     readonly Panel tools=new Panel{Dock=DockStyle.Fill,AutoScroll=false,BackColor=Color.White};
     readonly System.ComponentModel.BackgroundWorker worker=new System.ComponentModel.BackgroundWorker();
     SakiColorGrid solution;
-    bool saving;
-    string exported;
+    internal SakiColorRecipe Result {get;private set;}
     Bitmap pendingPreview;
     SakiColorGrid pendingGrid;
     Color selectedInk=Color.FromArgb(204,142,105);
-    internal SakiColorizeForm(string file,int index,int total)
+    internal SakiColorizeForm(string file,SakiColorRecipe previous)
     {
+        if(previous!=null)previous.Validate();
         source=new SakiColorSource(file);string path=source.Path;
         using(Bitmap thumb=Program.SakiPhotoThumbnail(path,1200))plane=new SakiColorPlane(thumb);
         gray=SakiColorRender.GrayPreview(plane);canvas=new SakiColorCanvas(gray){Dock=DockStyle.Fill,Margin=Padding.Empty};
-        Text="SAKI | Colorize B&W - "+index+" / "+total+" - "+Path.GetFileName(path);
-        StartPosition=FormStartPosition.CenterScreen;BackColor=Color.White;Font=new Font("Segoe UI",9f);AutoScaleMode=AutoScaleMode.Font;
+        Text="SAKI | Smart Colorization - "+Path.GetFileName(path);
+        StartPosition=FormStartPosition.CenterParent;BackColor=Color.White;Font=new Font("Segoe UI",9f);AutoScaleMode=AutoScaleMode.Font;
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
         ClientSize=new Size(Math.Min(1140,Math.Max(760,work.Width-60)),Math.Min(790,Math.Max(540,work.Height-80)));
         MinimumSize=new Size(760,560);
-        BuildLayout(total>1);WireEvents();SetInk(selectedInk);status.Text="Mark different regions with their intended colors, then click Colorize.";
+        BuildLayout(previous!=null);WireEvents();SetInk(selectedInk);
+        if(previous==null)status.Text="Mark different regions with their intended colors, then click Colorize.";
+        else RestoreRecipe(previous);
+    }
+    void RestoreRecipe(SakiColorRecipe recipe)
+    {
+        intensity.Value=recipe.Intensity;edge.Value=recipe.Edge;canvas.RestoreMarks(recipe.RestoreMarks());
+        solution=recipe.Grid;canvas.SetPreview(SakiColorRender.Preview(plane,solution,intensity.Value,null));
+        save.Enabled=true;status.Text="Colorization restored. Refine the marks or apply to the photograph.";
+    }
+    void RemoveColorization()
+    {
+        if(worker.IsBusy)return;
+        Result=null;DialogResult=DialogResult.OK;Close();
     }
     static void Add(TableLayoutPanel table,Control control,int height)
     {
@@ -6414,7 +6452,7 @@ sealed class SakiColorizeForm : Form
         for(int i=0;i<items.Length;i++){row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/items.Length));row.Controls.Add(items[i],i,0);}
         return row;
     }
-    void BuildLayout(bool batch)
+    void BuildLayout(bool hasPrevious)
     {
         TableLayoutPanel root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
         root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.Absolute,28));root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
@@ -6425,7 +6463,7 @@ sealed class SakiColorizeForm : Form
         TableLayoutPanel line=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
         line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));
         line.Controls.Add(status,0,0);line.Controls.Add(progress,1,0);root.Controls.Add(line,0,1);
-        Control actions=batch?ButtonRow(ActionButton("Skip photo",delegate{if(!worker.IsBusy){DialogResult=DialogResult.Ignore;Close();}}),close,stop,save):ButtonRow(close,stop,save);
+        Control actions=hasPrevious?ButtonRow(ActionButton("Remove colorization",RemoveColorization),close,stop,save):ButtonRow(close,stop,save);
         root.Controls.Add(actions,0,2);Controls.Add(root);CancelButton=close;
     }
     TableLayoutPanel BuildTools()
@@ -6467,7 +6505,7 @@ sealed class SakiColorizeForm : Form
         ink.Click+=delegate{using(ColorDialog d=new ColorDialog{Color=selectedInk,FullOpen=true})if(d.ShowDialog(this)==DialogResult.OK)SetInk(d.Color);};
         brush.ValueChanged+=delegate{canvas.BrushSize=brush.Value;};
         intensity.ValueChanged+=delegate{InvalidateSolution();};edge.ValueChanged+=delegate{InvalidateSolution();};
-        canvas.MarksChanged+=delegate{InvalidateSolution();};solve.Click+=delegate{StartPreview();};save.Click+=delegate{StartExport();};
+        canvas.MarksChanged+=delegate{InvalidateSolution();};solve.Click+=delegate{StartPreview();};save.Click+=delegate{ApplyToPhoto();};
         stop.Click+=delegate{if(worker.IsBusy){worker.CancelAsync();stop.Enabled=false;status.Text="Cancelling...";}};
         worker.WorkerReportsProgress=true;worker.WorkerSupportsCancellation=true;
         worker.DoWork+=RunWork;worker.ProgressChanged+=delegate(object sender,System.ComponentModel.ProgressChangedEventArgs e){progress.Value=Math.Max(0,Math.Min(100,e.ProgressPercentage));};
@@ -6476,7 +6514,7 @@ sealed class SakiColorizeForm : Form
     }
     sealed class Job
     {
-        internal int[] Mask;internal int Edge,Intensity;internal SakiColorGrid Grid;
+        internal int[] Mask;internal int Edge,Intensity;
     }
     void SetBusy(bool busy)
     {tools.Enabled=!busy;canvas.Enabled=!busy;close.Enabled=!busy;stop.Enabled=busy;save.Enabled=!busy&&solution!=null;UseWaitCursor=busy;}
@@ -6485,25 +6523,22 @@ sealed class SakiColorizeForm : Form
         int[] mask=SakiColorMask.Read(canvas.Mask,plane);bool found=false;
         foreach(int p in mask)if((p&unchecked((int)0xff000000))!=0){found=true;break;}
         if(!found){status.Text="Paint at least one color on the photograph.";return;}
-        InvalidateSolution();saving=false;SetBusy(true);status.Text="Optimizing color propagation...";
+        InvalidateSolution();SetBusy(true);status.Text="Optimizing color propagation...";
         worker.RunWorkerAsync(new Job{Mask=mask,Edge=edge.Value,Intensity=intensity.Value});
     }
-    void StartExport()
+    void ApplyToPhoto()
     {
-        if(solution==null)return;saving=true;exported=null;SetBusy(true);status.Text="Reconstructing full-resolution PNG...";progress.Value=0;
-        worker.RunWorkerAsync(new Job{Grid=solution,Intensity=intensity.Value});
+        if(solution==null||worker.IsBusy)return;
+        Result=new SakiColorRecipe(source,solution,intensity.Value,edge.Value,canvas.CaptureMarks());
+        DialogResult=DialogResult.OK;Close();
     }
     void RunWork(object sender,System.ComponentModel.DoWorkEventArgs e)
     {
         Job job=(Job)e.Argument;Func<bool> cancel=()=>worker.CancellationPending;
         try {
-            if(job.Grid==null) {
-                pendingGrid=SakiColorRender.Optimize(plane,job.Mask,job.Edge,cancel,p=>worker.ReportProgress(p));
-                pendingPreview=SakiColorRender.Preview(plane,pendingGrid,job.Intensity,cancel);worker.ReportProgress(100);
-                SakiColorRender.CheckCancel(cancel);
-            }else {
-                exported=Program.SakiSaveColorized(source,job.Grid,job.Intensity,cancel,p=>worker.ReportProgress(p));
-            }
+            pendingGrid=SakiColorRender.Optimize(plane,job.Mask,job.Edge,cancel,p=>worker.ReportProgress(p));
+            pendingPreview=SakiColorRender.Preview(plane,pendingGrid,job.Intensity,cancel);worker.ReportProgress(100);
+            SakiColorRender.CheckCancel(cancel);
         }catch(OperationCanceledException){e.Cancel=true;}
     }
     void WorkCompleted(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e)
@@ -6514,9 +6549,8 @@ sealed class SakiColorizeForm : Form
             if(e.Error!=null)MessageBox.Show(this,e.Error.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);
             return;
         }
-        if(saving){SetBusy(false);progress.Value=100;status.Text="Saved: "+exported;MessageBox.Show(this,"Saved: "+exported+"\r\nOriginal unchanged.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);DialogResult=DialogResult.OK;Close();return;}
         solution=pendingGrid;pendingGrid=null;canvas.SetPreview(pendingPreview);pendingPreview=null;SetBusy(false);progress.Value=100;
-        status.Text="Preview ready. Add marks to refine, or save a full-resolution PNG.";
+        status.Text="Preview ready. Add marks to refine, or apply to the photograph.";
     }
     protected override void Dispose(bool disposing)
     {if(disposing){worker.Dispose();if(pendingPreview!=null)pendingPreview.Dispose();base.Dispose(disposing);gray.Dispose();return;}base.Dispose(disposing);}
