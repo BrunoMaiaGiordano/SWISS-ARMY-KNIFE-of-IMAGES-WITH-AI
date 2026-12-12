@@ -184,6 +184,7 @@ class Program
                     ConfigurarItemMenu(shellKey, "07_Resize", "📐 Resize for Web", "", string.Format("\"{0}\" -resize \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "08_Rotate", "🌀 Rotate", "", string.Format("\"{0}\" -rotate \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "09_ASCII", "₪ Create ASCII Art", "", string.Format("\"{0}\" -asciiart \"%1\"", exePath), avisos);
+                    ConfigurarItemMenu(shellKey, "09a_Colorize", "🎨 Colorize B&W", "", string.Format("\"{0}\" -colorize \"%1\"", exePath), avisos);
                     ConfigurarItemMenu(shellKey, "10_About", "ℹ About", "", string.Format("\"{0}\" -about \"%1\"", exePath), avisos);
                 }
             }
@@ -287,7 +288,7 @@ class Program
         switch (acao)
         {
             case "-view": case "-convert": case "-resize": case "-resizeai":
-            case "-asciiart": case "-pixelart": case "-collage": case "-photoedit": case "-rotate": case "-rename":
+            case "-asciiart": case "-pixelart": case "-collage": case "-photoedit": case "-rotate": case "-rename": case "-colorize":
                 ExecutarFilaLote(acao, args);
                 break;
         }
@@ -305,6 +306,7 @@ class Program
             case "-pixelart": AbrirJanelaPixelArt(arquivos); break;
             case "-collage": using (SakiCollageForm collage = new SakiCollageForm(arquivos)) { collage.ShowDialog(); } break;
             case "-photoedit": AbrirJanelaEdicaoFotos(arquivos); break;
+            case "-colorize": AbrirColorizacao(arquivos); break;
             case "-rotate": ProcessarRotacao(arquivos); break;
             case "-rename": AbrirJanelaRenomear(arquivos); break;
         }
@@ -846,6 +848,49 @@ class Program
         if (caminho == null) return;
         try { File.Delete(caminho); }
         catch (Exception ex) { falhas.Add(caminho + ": " + ex.Message); }
+    }
+
+    static void AbrirColorizacao(List<string> arquivos)
+    {
+        List<string> errors=new List<string>();int saved=0;
+        for(int i=0;i<arquivos.Count;i++) {
+            try {
+                using(SakiColorizeForm form=new SakiColorizeForm(arquivos[i],i+1,arquivos.Count)) {
+                    DialogResult result=form.ShowDialog();
+                    if(result==DialogResult.OK)saved++;
+                    else if(result!=DialogResult.Ignore)break;
+                }
+            }catch(Exception ex){errors.Add(arquivos[i]+": "+ex.Message);}
+        }
+        if(errors.Count>0)MostrarRelatorioLote("SAKI | Colorize B&W","Saved: "+saved+" / "+arquivos.Count,errors);
+    }
+
+    internal static string SakiSaveColorized(string path,long length,long ticks,SakiColorGrid grid,int intensity,Func<bool> cancel,Action<int> progress)
+    {
+        string folder=Path.GetDirectoryName(path),temp=null;
+        try {
+            using(FileStream stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+                if(stream.Length!=length||File.GetLastWriteTimeUtc(path).Ticks!=ticks)
+                    throw new IOException("Source changed since the preview. Reopen the photograph.");
+                using(Image source=LerImagemConversao(stream)) {
+                    VerificarImagemEstatica(source);OrientarFotoEdicao(source);
+                    using(Bitmap output=new Bitmap(source.Width,source.Height,PixelFormat.Format32bppArgb)) {
+                        using(Graphics g=Graphics.FromImage(output)) {
+                            g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+                            g.DrawImage(source,new Rectangle(0,0,output.Width,output.Height),0,0,source.Width,source.Height,GraphicsUnit.Pixel);
+                        }
+                        SakiColorRender.CheckCancel(cancel);progress(15);
+                        SakiColorRender.FullResolution(output,grid,intensity,cancel);progress(75);
+                        GravarFotoEditada(output,folder,ImageFormat.Png,ref temp);progress(95);
+                    }
+                }
+            }
+            SakiColorRender.CheckCancel(cancel);
+            string destination=Path.Combine(folder,Path.GetFileNameWithoutExtension(path)+"_colorized.png");
+            string saved=MoverConversaoSemSobrescrever(temp,destination);temp=null;progress(100);return saved;
+        }finally {
+            if(temp!=null)File.Delete(temp);
+        }
     }
 
     // Batch Photo Editor: the source files are never moved, overwritten or deleted.
@@ -5801,4 +5846,602 @@ static class SakiCinemaLogo
         using(MemoryStream ms=new MemoryStream(Convert.FromBase64String(encoded)))
         using(Image source=Image.FromStream(ms))return new Bitmap(source);
     }
+}
+
+
+// Smart Colorization: independent, offline, scribble-constrained chroma diffusion.
+// Original luminance and alpha are retained. No learned model or additional native library.
+sealed class SakiColorPlane
+{
+    internal readonly int Width, Height;
+    internal readonly byte[] Luma, Alpha;
+    internal SakiColorPlane(Bitmap image)
+    {
+        Width=image.Width; Height=image.Height;
+        Luma=new byte[checked(Width*Height)]; Alpha=new byte[Luma.Length];
+        BitmapData data=image.LockBits(new Rectangle(0,0,Width,Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        try {
+            byte[] row=new byte[checked(Width*4)];
+            for(int y=0;y<Height;y++) {
+                Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),row,0,row.Length);
+                for(int x=0;x<Width;x++) {
+                    int i=y*Width+x,j=x*4;
+                    Luma[i]=SakiChroma.Luma(row[j+2],row[j+1],row[j]); Alpha[i]=row[j+3];
+                }
+            }
+        } finally {image.UnlockBits(data);}
+    }
+}
+
+static class SakiChroma
+{
+    const float R=.2126f,G=.7152f,B=.0722f;
+    internal static byte Luma(int r,int g,int b)
+    {return (byte)((2126*r+7152*g+722*b+5000)/10000);}
+    internal static float Red(Color c){return c.R-(R*c.R+G*c.G+B*c.B);}
+    internal static float Blue(Color c){return c.B-(R*c.R+G*c.G+B*c.B);}
+    static float Room(float l,float c)
+    {return c>0?(255-l)/c:c<0?-l/c:1;}
+    static byte Byte(float v){return (byte)Math.Max(0,Math.Min(255,(int)Math.Round(v)));}
+    internal static void Write(byte[] row,int at,float l,float cr,float cb)
+    {
+        float cg=-(R*cr+B*cb)/G;
+        // Reduce chroma uniformly rather than clipping RGB channels independently.
+        float scale=Math.Min(1,Math.Min(Room(l,cr),Math.Min(Room(l,cg),Room(l,cb))));
+        row[at]=Byte(l+cb*scale);row[at+1]=Byte(l+cg*scale);row[at+2]=Byte(l+cr*scale);
+    }
+}
+
+sealed class SakiColorMark
+{
+    internal readonly Color Color;
+    internal readonly int Radius;
+    internal readonly List<Point> Points=new List<Point>();
+    internal SakiColorMark(Color color,int radius,Point first)
+    {Color=color;Radius=radius;Points.Add(first);}
+}
+
+// Rasterize hard constraints at the preview resolution. Transparent means unmarked.
+static class SakiColorMask
+{
+    internal static void Draw(Bitmap target,IEnumerable<SakiColorMark> marks)
+    {
+        using(Graphics g=Graphics.FromImage(target)) {
+            g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.None;
+            g.Clear(Color.Transparent);
+            foreach(SakiColorMark mark in marks) DrawMark(g,mark);
+        }
+    }
+    static void DrawMark(Graphics g,SakiColorMark mark)
+    {
+        int d=mark.Radius*2+1;
+        Color color=mark.Color.IsEmpty?Color.Transparent:Color.FromArgb(255,mark.Color);
+        using(SolidBrush brush=new SolidBrush(color))
+        using(Pen pen=new Pen(color,d)) {
+            pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+            for(int i=0;i<mark.Points.Count;i++) {
+                Point point=mark.Points[i];
+                if(i>0)g.DrawLine(pen,mark.Points[i-1],point);
+                g.FillEllipse(brush,point.X-mark.Radius,point.Y-mark.Radius,d,d);
+            }
+        }
+    }
+    internal static void DrawSegment(Bitmap target,Color ink,int radius,Point a,Point b)
+    {
+        Color color=ink.IsEmpty?Color.Transparent:Color.FromArgb(255,ink);
+        using(Graphics g=Graphics.FromImage(target))
+        using(Pen pen=new Pen(color,2*radius+1))
+        using(SolidBrush brush=new SolidBrush(color)) {
+            g.CompositingMode=System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+            g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.None;
+            pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+            if(a!=b)g.DrawLine(pen,a,b);
+            g.FillEllipse(brush,b.X-radius,b.Y-radius,2*radius+1,2*radius+1);
+        }
+    }
+    internal static int[] Read(Bitmap mask,SakiColorPlane source)
+    {
+        int[] pixels=new int[source.Luma.Length];
+        BitmapData data=mask.LockBits(new Rectangle(0,0,mask.Width,mask.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        try {
+            for(int y=0;y<mask.Height;y++)Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),pixels,y*mask.Width,mask.Width);
+        } finally {mask.UnlockBits(data);}
+        for(int i=0;i<pixels.Length;i++)if(source.Alpha[i]==0)pixels[i]=0;
+        return pixels;
+    }
+}
+
+// A weighted four-neighbour graph. Dirichlet constraints come from user strokes.
+// Solves a simpler harmonic-energy variant of optimization-based colorization.
+sealed class SakiColorGrid
+{
+    internal readonly int W,H;
+    internal readonly float[] Y,Red,Blue;
+    internal readonly bool[] Fixed;
+    readonly float[] east,south,diagonal,opacity;
+    readonly float sensitivity;
+    internal SakiColorGrid(SakiColorPlane source,int[] marks,int maxSide,int protection)
+    {
+        double scale=Math.Min(1.0,maxSide/(double)Math.Max(source.Width,source.Height));
+        W=Math.Max(1,(int)Math.Round(source.Width*scale));H=Math.Max(1,(int)Math.Round(source.Height*scale));
+        int n=checked(W*H);Y=new float[n];Red=new float[n];Blue=new float[n];Fixed=new bool[n];
+        east=new float[n];south=new float[n];diagonal=new float[n];opacity=new float[n];
+        sensitivity=4f+(100-protection)*.48f;
+        Fill(source,marks); BuildEdges();
+    }
+    void Fill(SakiColorPlane source,int[] marks)
+    {
+        int[] count=new int[Y.Length],seeds=new int[Y.Length];
+        for(int y=0;y<source.Height;y++) {
+            int gy=y*H/source.Height;
+            for(int x=0;x<source.Width;x++) {
+                int i=y*source.Width+x,k=gy*W+x*W/source.Width;
+                Y[k]+=source.Luma[i];opacity[k]+=source.Alpha[i];count[k]++;
+                int value=marks[i];if((value&unchecked((int)0xff000000))==0)continue;
+                Color c=Color.FromArgb(value);Red[k]+=SakiChroma.Red(c);Blue[k]+=SakiChroma.Blue(c);seeds[k]++;
+            }
+        }
+        for(int i=0;i<Y.Length;i++) {
+            Y[i]/=Math.Max(1,count[i]);opacity[i]/=255f*Math.Max(1,count[i]);
+            if(seeds[i]==0)continue;
+            Fixed[i]=true;Red[i]/=seeds[i];Blue[i]/=seeds[i];
+        }
+    }
+    float Weight(float a,float b)
+    {
+        float d=(a-b)/sensitivity;
+        return .002f+.998f/(1+d*d*d*d);
+    }
+    float EdgeWeight(int a,int b)
+    {return Weight(Y[a],Y[b])*(.02f+.98f*Math.Min(opacity[a],opacity[b]));}
+    void BuildEdges()
+    {
+        for(int y=0;y<H;y++)for(int x=0;x<W;x++) {
+            int i=y*W+x;
+            if(x+1<W)east[i]=EdgeWeight(i,i+1);
+            if(y+1<H)south[i]=EdgeWeight(i,i+W);
+            diagonal[i]=east[i]+south[i]+(x>0?east[i-1]:0)+(y>0?south[i-W]:0);
+        }
+    }
+    internal void Initialize(SakiColorGrid prior)
+    {
+        float r=0,b=0;int n=0;
+        for(int i=0;i<Fixed.Length;i++)if(Fixed[i]){r+=Red[i];b+=Blue[i];n++;}
+        if(n==0)throw new InvalidOperationException("Paint at least one color on a visible region.");
+        for(int y=0;y<H;y++)for(int x=0;x<W;x++) {
+            int i=y*W+x;if(Fixed[i])continue;
+            if(prior==null){Red[i]=r/n;Blue[i]=b/n;}
+            else prior.Sample((x+.5f)/W,(y+.5f)/H,Y[i],out Red[i],out Blue[i]);
+        }
+    }
+    internal void ApplyRow(int y,float[] v,float[] result)
+    {
+        for(int x=0;x<W;x++) {
+            int i=y*W+x;
+            if(Fixed[i]){result[i]=0;continue;}
+            float sum=diagonal[i]*v[i];
+            if(x>0&&!Fixed[i-1])sum-=east[i-1]*v[i-1];
+            if(x+1<W&&!Fixed[i+1])sum-=east[i]*v[i+1];
+            if(y>0&&!Fixed[i-W])sum-=south[i-W]*v[i-W];
+            if(y+1<H&&!Fixed[i+W])sum-=south[i]*v[i+W];
+            result[i]=sum;
+        }
+    }
+    internal float[] RightSide(float[] known)
+    {
+        float[] rhs=new float[known.Length];
+        for(int y=0;y<H;y++)for(int x=0;x<W;x++) {
+            int i=y*W+x;if(Fixed[i])continue;
+            float sum=0;
+            if(x>0&&Fixed[i-1])sum+=east[i-1]*known[i-1];
+            if(x+1<W&&Fixed[i+1])sum+=east[i]*known[i+1];
+            if(y>0&&Fixed[i-W])sum+=south[i-W]*known[i-W];
+            if(y+1<H&&Fixed[i+W])sum+=south[i]*known[i+W];
+            rhs[i]=sum;
+        }
+        return rhs;
+    }
+    internal float InverseDiagonal(int i){return 1f/Math.Max(.00001f,diagonal[i]);}
+    // Edge-aware interpolation: prefer nearby grid samples with similar brightness.
+    internal void Sample(float u,float v,float l,out float r,out float b)
+    {
+        float x=Math.Max(0,Math.Min(W-1,u*W-.5f)),y=Math.Max(0,Math.Min(H-1,v*H-.5f));
+        int x0=(int)x,y0=(int)y,x1=Math.Min(W-1,x0+1),y1=Math.Min(H-1,y0+1);
+        float fx=x-x0,fy=y-y0,weight=0;r=0;b=0;
+        Accumulate(y0*W+x0,(1-fx)*(1-fy),l,ref r,ref b,ref weight);
+        Accumulate(y0*W+x1,fx*(1-fy),l,ref r,ref b,ref weight);
+        Accumulate(y1*W+x0,(1-fx)*fy,l,ref r,ref b,ref weight);
+        Accumulate(y1*W+x1,fx*fy,l,ref r,ref b,ref weight);
+        r/=weight;b/=weight;
+    }
+    void Accumulate(int i,float spatial,float l,ref float r,ref float b,ref float weight)
+    {
+        float w=spatial*Weight(l,Y[i]);r+=w*Red[i];b+=w*Blue[i];weight+=w;
+    }
+}
+
+// Preconditioned conjugate gradients for the unknown chroma values.
+sealed class SakiColorSolver
+{
+    readonly SakiColorGrid grid;
+    readonly float[] residual,direction,product;
+    readonly System.Threading.Tasks.ParallelOptions options;
+    readonly Func<bool> cancelled;
+    readonly double[] sums;
+    internal SakiColorSolver(SakiColorGrid graph,Func<bool> stop)
+    {
+        grid=graph;cancelled=stop;int n=graph.Y.Length;
+        residual=new float[n];direction=new float[n];product=new float[n];
+        options=SakiColorRender.ParallelOptions();sums=new double[grid.H];
+    }
+    void Multiply(float[] v)
+    {System.Threading.Tasks.Parallel.For(0,grid.H,options,y=>grid.ApplyRow(y,v,product));}
+    double Dot(float[] a,float[] b)
+    {
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            double sum=0;int end=(y+1)*grid.W;
+            for(int i=y*grid.W;i<end;i++)sum+=(double)a[i]*b[i];
+            sums[y]=sum;
+        });
+        double total=0;foreach(double s in sums)total+=s;return total;
+    }
+    double Precondition()
+    {
+        // Reuse the matrix-vector buffer only after its previous product is consumed.
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            for(int i=y*grid.W;i<(y+1)*grid.W;i++)product[i]=residual[i]*grid.InverseDiagonal(i);
+        });
+        return Dot(residual,product);
+    }
+    void Update(float[] values,float step)
+    {
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            for(int i=y*grid.W;i<(y+1)*grid.W;i++) {
+                if(grid.Fixed[i])continue;
+                values[i]+=step*direction[i];residual[i]-=step*product[i];
+            }
+        });
+    }
+    void UpdateDirection(float beta)
+    {
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            for(int i=y*grid.W;i<(y+1)*grid.W;i++)direction[i]=product[i]+beta*direction[i];
+        });
+    }
+    internal void Solve(float[] values,int iterations)
+    {
+        float[] rhs=grid.RightSide(values);Multiply(values);
+        for(int i=0;i<rhs.Length;i++)residual[i]=rhs[i]-product[i];
+        double initial=Precondition(),rho=initial;
+        if(initial<1e-10)return;
+        Array.Copy(product,direction,product.Length);
+        for(int k=0;k<iterations;k++) {
+            SakiColorRender.CheckCancel(cancelled);Multiply(direction);
+            double denominator=Dot(direction,product);if(denominator<=1e-16)break;
+            Update(values,(float)(rho/denominator));
+            double next=Precondition();if(next<Math.Max(1e-8,initial*1e-7))break;
+            UpdateDirection((float)(next/rho));rho=next;
+        }
+        // An iteration limit is intentional: preview-quality approximate solution.
+        for(int i=0;i<values.Length;i++)values[i]=Math.Max(-255,Math.Min(255,values[i]));
+    }
+}
+
+static class SakiColorRender
+{
+    internal static System.Threading.Tasks.ParallelOptions ParallelOptions()
+    {return new System.Threading.Tasks.ParallelOptions {MaxDegreeOfParallelism=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1))};}
+    internal static void CheckCancel(Func<bool> stop)
+    {if(stop!=null&&stop())throw new OperationCanceledException();}
+    internal static SakiColorGrid Optimize(SakiColorPlane plane,int[] mask,int edge,Func<bool> stop,Action<int> progress)
+    {
+        SakiColorGrid previous=null;int max=Math.Max(plane.Width,plane.Height);
+        int[] sizes={48,96,192,384,768};
+        for(int i=0;i<sizes.Length;i++) {
+            CheckCancel(stop);
+            SakiColorGrid grid=new SakiColorGrid(plane,mask,sizes[i],edge);
+            grid.Initialize(previous);
+            SakiColorSolver solver=new SakiColorSolver(grid,stop);
+            int steps=i<2?220:i<4?140:100;
+            solver.Solve(grid.Red,steps);solver.Solve(grid.Blue,steps);
+            previous=grid;progress((i+1)*16);
+            if(sizes[i]>=max)break;
+        }
+        return previous;
+    }
+    internal static Bitmap GrayPreview(SakiColorPlane plane)
+    {return Preview(plane,null,0,null);}
+    internal static Bitmap Preview(SakiColorPlane plane,SakiColorGrid grid,int intensity,Func<bool> stop)
+    {
+        Bitmap image=new Bitmap(plane.Width,plane.Height,PixelFormat.Format32bppArgb);
+        try {
+            BitmapData data=image.LockBits(new Rectangle(0,0,image.Width,image.Height),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+            try {PaintPlane(data,plane,grid,intensity,stop);}finally{image.UnlockBits(data);}
+            return image;
+        }catch{image.Dispose();throw;}
+    }
+    static void PaintPlane(BitmapData data,SakiColorPlane plane,SakiColorGrid grid,int intensity,Func<bool> stop)
+    {
+        byte[] row=new byte[checked(plane.Width*4)];
+        for(int y=0;y<plane.Height;y++) {
+            CheckCancel(stop);
+            for(int x=0;x<plane.Width;x++) {
+                int i=y*plane.Width+x,j=x*4;
+                Pixel(row,j,plane.Luma[i],grid,(x+.5f)/plane.Width,(y+.5f)/plane.Height,intensity);
+                row[j+3]=plane.Alpha[i];
+            }
+            Marshal.Copy(row,0,IntPtr.Add(data.Scan0,checked(y*data.Stride)),row.Length);
+        }
+    }
+    static void Pixel(byte[] row,int j,byte l,SakiColorGrid grid,float u,float v,int intensity)
+    {
+        if(grid==null||intensity==0){row[j]=row[j+1]=row[j+2]=l;return;}
+        float r,b;grid.Sample(u,v,l,out r,out b);
+        float strength=intensity/100f;SakiChroma.Write(row,j,l,r*strength,b*strength);
+    }
+    internal static void FullResolution(Bitmap image,SakiColorGrid grid,int intensity,Func<bool> stop)
+    {
+        int w=image.Width,h=image.Height;
+        BitmapData data=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadWrite,PixelFormat.Format32bppArgb);
+        try {
+            var options=ParallelOptions();int chunks=Math.Min(h,options.MaxDegreeOfParallelism);
+            System.Threading.Tasks.Parallel.For(0,chunks,options,delegate(int chunk) {
+                PaintRows(data,grid,intensity,stop,chunk*h/chunks,(chunk+1)*h/chunks);
+            });
+            CheckCancel(stop);
+        }finally{image.UnlockBits(data);}
+    }
+    static void PaintRows(BitmapData data,SakiColorGrid grid,int intensity,Func<bool> stop,int first,int end)
+    {
+        int w=data.Width,h=data.Height;byte[] row=new byte[checked(w*4)];
+        for(int y=first;y<end;y++) {
+            if(stop!=null&&stop())return;
+            IntPtr ptr=IntPtr.Add(data.Scan0,checked(y*data.Stride));Marshal.Copy(ptr,row,0,row.Length);
+            for(int x=0;x<w;x++) {
+                int j=x*4;byte l=SakiChroma.Luma(row[j+2],row[j+1],row[j]);
+                Pixel(row,j,l,grid,(x+.5f)/w,(y+.5f)/h,intensity);
+            }
+            Marshal.Copy(row,0,ptr,row.Length);
+        }
+    }
+}
+
+sealed class SakiColorCanvas : Control
+{
+    readonly Bitmap original,mask;
+    readonly List<SakiColorMark> marks=new List<SakiColorMark>();
+    readonly Stack<SakiColorMark> undone=new Stack<SakiColorMark>();
+    Bitmap preview;
+    SakiColorMark active;
+    float zoom=1;
+    PointF pan;
+    Point lastMouse;
+    bool panning;
+    internal Color Ink=Color.FromArgb(204,142,105);
+    internal int BrushSize=14;
+    internal int Mode; // 0: marks; 1: result; 2: original grayscale
+    internal event EventHandler MarksChanged;
+    internal SakiColorCanvas(Bitmap gray)
+    {
+        original=gray;mask=new Bitmap(gray.Width,gray.Height,PixelFormat.Format32bppArgb);
+        DoubleBuffered=true;ResizeRedraw=true;BackColor=Color.FromArgb(235,235,235);TabStop=true;
+    }
+    internal Bitmap Mask{get{return mask;}}
+    internal bool HasPreview{get{return preview!=null;}}
+    internal void SetPreview(Bitmap image)
+    {Bitmap old=preview;preview=image;if(old!=null)old.Dispose();Mode=image==null?0:1;Invalidate();}
+    internal void Fit(){zoom=1;pan=PointF.Empty;Invalidate();}
+    internal void Undo()
+    {if(marks.Count==0)return;int i=marks.Count-1;undone.Push(marks[i]);marks.RemoveAt(i);Rebuild();}
+    internal void Redo()
+    {if(undone.Count==0)return;marks.Add(undone.Pop());Rebuild();}
+    internal void ClearMarks(){marks.Clear();undone.Clear();Rebuild();}
+    void Rebuild(){SakiColorMask.Draw(mask,marks);Changed();}
+    void Changed(){Mode=0;Invalidate();if(MarksChanged!=null)MarksChanged(this,EventArgs.Empty);}
+    RectangleF ImageRect()
+    {
+        float scale=Math.Min(Math.Max(1,Width-16)/(float)original.Width,Math.Max(1,Height-16)/(float)original.Height)*zoom;
+        float w=original.Width*scale,h=original.Height*scale;
+        return new RectangleF((Width-w)/2+pan.X,(Height-h)/2+pan.Y,w,h);
+    }
+    Point ToImage(Point point,RectangleF r)
+    {return new Point(Math.Max(0,Math.Min(original.Width-1,(int)((point.X-r.X)*original.Width/r.Width))),Math.Max(0,Math.Min(original.Height-1,(int)((point.Y-r.Y)*original.Height/r.Height))));}
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);RectangleF r=ImageRect();
+        e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+        e.Graphics.FillRectangle(Brushes.White,r);
+        e.Graphics.DrawImage(Mode==1&&preview!=null?preview:original,r);
+        if(Mode==0)e.Graphics.DrawImage(mask,r);
+    }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);Focus();lastMouse=e.Location;
+        if(e.Button==MouseButtons.Right||e.Button==MouseButtons.Middle){panning=true;Capture=true;return;}
+        RectangleF r=ImageRect();if(e.Button!=MouseButtons.Left||!r.Contains(e.Location))return;
+        active=new SakiColorMark(Ink,Math.Max(1,BrushSize/2),ToImage(e.Location,r));
+        marks.Add(active);undone.Clear();Capture=true;
+        SakiColorMask.DrawSegment(mask,active.Color,active.Radius,active.Points[0],active.Points[0]);Changed();
+    }
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if(panning&&Capture){pan.X+=e.X-lastMouse.X;pan.Y+=e.Y-lastMouse.Y;lastMouse=e.Location;Invalidate();return;}
+        if(active==null||!Capture)return;
+        Point next=ToImage(e.Location,ImageRect()),prior=active.Points[active.Points.Count-1];
+        if(next==prior)return;
+        active.Points.Add(next);SakiColorMask.DrawSegment(mask,active.Color,active.Radius,prior,next);Invalidate();
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {base.OnMouseUp(e);active=null;panning=false;Capture=false;}
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {base.OnMouseCaptureChanged(e);if(!Capture){active=null;panning=false;}}
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);RectangleF before=ImageRect();
+        float u=(e.X-before.X)/before.Width,v=(e.Y-before.Y)/before.Height;
+        zoom=Math.Max(.5f,Math.Min(8,zoom*(e.Delta>0?1.25f:.8f)));
+        RectangleF after=ImageRect();pan.X+=e.X-(after.X+u*after.Width);pan.Y+=e.Y-(after.Y+v*after.Height);Invalidate();
+    }
+    protected override void Dispose(bool disposing)
+    {if(disposing){mask.Dispose();if(preview!=null)preview.Dispose();}base.Dispose(disposing);}
+}
+
+sealed class SakiColorizeForm : Form
+{
+    readonly string path;
+    readonly long fileLength,fileTicks;
+    readonly SakiColorPlane plane;
+    readonly Bitmap gray;
+    readonly SakiColorCanvas canvas;
+    readonly SakiPhotoSlider brush=new SakiPhotoSlider("Brush size",2,80,14,1);
+    readonly SakiPhotoSlider intensity=new SakiPhotoSlider("Color intensity",0,100,100,1);
+    readonly SakiPhotoSlider edge=new SakiPhotoSlider("Edge protection",0,100,85,1);
+    readonly Button ink=new Button{Text="Choose color...",Dock=DockStyle.Fill};
+    readonly Button solve=new Button{Text="Colorize / Preview",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+    readonly Button save=new Button{Text="Save PNG copy",Dock=DockStyle.Fill,Enabled=false};
+    readonly Button stop=new Button{Text="Cancel processing",Dock=DockStyle.Fill,Enabled=false};
+    readonly Button close=new Button{Text="Close / Stop batch",Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel};
+    readonly Label status=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true};
+    readonly ProgressBar progress=new ProgressBar{Dock=DockStyle.Fill,Minimum=0,Maximum=100};
+    readonly Panel tools=new Panel{Dock=DockStyle.Fill,AutoScroll=false,BackColor=Color.White};
+    readonly System.ComponentModel.BackgroundWorker worker=new System.ComponentModel.BackgroundWorker();
+    SakiColorGrid solution;
+    bool saving;
+    string exported;
+    Bitmap pendingPreview;
+    SakiColorGrid pendingGrid;
+    Color selectedInk=Color.FromArgb(204,142,105);
+    internal SakiColorizeForm(string file,int index,int total)
+    {
+        path=Path.GetFullPath(file);FileInfo info=new FileInfo(path);fileLength=info.Length;fileTicks=info.LastWriteTimeUtc.Ticks;
+        using(Bitmap thumb=Program.SakiPhotoThumbnail(path,1200))plane=new SakiColorPlane(thumb);
+        gray=SakiColorRender.GrayPreview(plane);canvas=new SakiColorCanvas(gray){Dock=DockStyle.Fill,Margin=Padding.Empty};
+        Text="SAKI | Colorize B&W - "+index+" / "+total+" - "+Path.GetFileName(path);
+        StartPosition=FormStartPosition.CenterScreen;BackColor=Color.White;Font=new Font("Segoe UI",9f);AutoScaleMode=AutoScaleMode.Font;
+        Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
+        ClientSize=new Size(Math.Min(1140,Math.Max(760,work.Width-60)),Math.Min(790,Math.Max(540,work.Height-80)));
+        MinimumSize=new Size(760,560);
+        BuildLayout(total>1);WireEvents();SetInk(selectedInk);status.Text="Mark different regions with their intended colors, then click Colorize.";
+    }
+    static void Add(TableLayoutPanel table,Control control,int height)
+    {
+        int row=table.RowCount++;table.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
+        control.Dock=DockStyle.Fill;control.Margin=new Padding(2);table.Controls.Add(control,0,row);
+    }
+    static Button ActionButton(string text,Action action)
+    {Button b=new Button{Text=text,Dock=DockStyle.Fill,Margin=new Padding(2)};b.Click+=delegate{action();};return b;}
+    static TableLayoutPanel ButtonRow(params Control[] items)
+    {
+        TableLayoutPanel row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=items.Length,RowCount=1,Margin=Padding.Empty};
+        for(int i=0;i<items.Length;i++){row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/items.Length));row.Controls.Add(items[i],i,0);}
+        return row;
+    }
+    void BuildLayout(bool batch)
+    {
+        TableLayoutPanel root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Padding=new Padding(8)};
+        root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.Absolute,28));root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        TableLayoutPanel body=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,270));
+        body.Controls.Add(canvas,0,0);body.Controls.Add(tools,1,0);tools.Controls.Add(BuildTools());root.Controls.Add(body,0,0);
+        TableLayoutPanel line=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        line.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));line.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,155));
+        line.Controls.Add(status,0,0);line.Controls.Add(progress,1,0);root.Controls.Add(line,0,1);
+        Control actions=batch?ButtonRow(ActionButton("Skip photo",delegate{if(!worker.IsBusy){DialogResult=DialogResult.Ignore;Close();}}),close,stop,save):ButtonRow(close,stop,save);
+        root.Controls.Add(actions,0,2);Controls.Add(root);CancelButton=close;
+    }
+    TableLayoutPanel BuildTools()
+    {
+        TableLayoutPanel stack=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=0,Padding=new Padding(4,0,0,0),AutoScroll=false};
+        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        Add(stack,new Label{Text="SMART COLORIZATION",Font=new Font("Segoe UI",11f,FontStyle.Bold),ForeColor=Color.FromArgb(80,30,49),TextAlign=ContentAlignment.MiddleLeft},30);
+        Add(stack,new Label{Text="Paint short strokes on skin, sky, clothes, vegetation and other regions.",TextAlign=ContentAlignment.MiddleLeft},43);
+        Add(stack,Palette(),34);Add(stack,ink,32);
+        Add(stack,ButtonRow(ActionButton("Brush",delegate{SetInk(selectedInk);}),ActionButton("Eraser",delegate{canvas.Ink=Color.Empty;ink.Text="Eraser active";ink.BackColor=Color.White;ink.ForeColor=Color.Black;})),31);
+        Add(stack,brush,28);Add(stack,intensity,28);Add(stack,edge,28);
+        Add(stack,ButtonRow(ActionButton("Undo",canvas.Undo),ActionButton("Redo",canvas.Redo),ActionButton("Reset",ResetMarks)),31);
+        Add(stack,ButtonRow(ActionButton("Marks",delegate{View(0);}),ActionButton("Original",delegate{View(2);}),ActionButton("Result",delegate{View(1);})),31);
+        Add(stack,ActionButton("Fit image",canvas.Fit),30);
+        Add(stack,new Label{Text="Wheel: zoom | Right drag: pan",ForeColor=Color.DimGray,TextAlign=ContentAlignment.MiddleLeft},26);
+        solve.FlatAppearance.BorderSize=0;Add(stack,solve,40);
+        stack.RowCount++;stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));return stack;
+    }
+    TableLayoutPanel Palette()
+    {
+        Color[] colors={Color.FromArgb(204,142,105),Color.FromArgb(63,133,201),Color.FromArgb(77,128,63),Color.FromArgb(149,49,48),Color.FromArgb(125,85,53),Color.FromArgb(225,198,138),Color.Gray};
+        TableLayoutPanel row=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=colors.Length,RowCount=1,Margin=Padding.Empty};
+        foreach(Color c in colors) {
+            Color choice=c;Button tile=ActionButton("",delegate{SetInk(choice);});tile.BackColor=c;tile.FlatStyle=FlatStyle.Flat;tile.FlatAppearance.BorderColor=Color.Silver;
+            tile.AccessibleName="Color "+c.R+", "+c.G+", "+c.B;row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/colors.Length));row.Controls.Add(tile);
+        }
+        return row;
+    }
+    void SetInk(Color color)
+    {selectedInk=color;canvas.Ink=color;ink.BackColor=color;ink.ForeColor=color.GetBrightness()<.5?Color.White:Color.Black;ink.Text="Choose color...";}
+    void View(int mode)
+    {if(mode==1&&!canvas.HasPreview){status.Text="Generate a new preview first.";return;}canvas.Mode=mode;canvas.Invalidate();}
+    void ResetMarks()
+    {if(MessageBox.Show(this,"Remove all color marks?",Text,MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)canvas.ClearMarks();}
+    void InvalidateSolution()
+    {solution=null;canvas.SetPreview(null);save.Enabled=false;status.Text="Marks or settings changed. Generate a new preview.";progress.Value=0;}
+    void WireEvents()
+    {
+        ink.Click+=delegate{using(ColorDialog d=new ColorDialog{Color=selectedInk,FullOpen=true})if(d.ShowDialog(this)==DialogResult.OK)SetInk(d.Color);};
+        brush.ValueChanged+=delegate{canvas.BrushSize=brush.Value;};
+        intensity.ValueChanged+=delegate{InvalidateSolution();};edge.ValueChanged+=delegate{InvalidateSolution();};
+        canvas.MarksChanged+=delegate{InvalidateSolution();};solve.Click+=delegate{StartPreview();};save.Click+=delegate{StartExport();};
+        stop.Click+=delegate{if(worker.IsBusy){worker.CancelAsync();stop.Enabled=false;status.Text="Cancelling...";}};
+        worker.WorkerReportsProgress=true;worker.WorkerSupportsCancellation=true;
+        worker.DoWork+=RunWork;worker.ProgressChanged+=delegate(object sender,System.ComponentModel.ProgressChangedEventArgs e){progress.Value=Math.Max(0,Math.Min(100,e.ProgressPercentage));};
+        worker.RunWorkerCompleted+=WorkCompleted;
+        FormClosing+=delegate(object sender,FormClosingEventArgs e){if(worker.IsBusy){e.Cancel=true;worker.CancelAsync();DialogResult=DialogResult.None;status.Text="Cancelling...";}};
+    }
+    sealed class Job
+    {
+        internal int[] Mask;internal int Edge,Intensity;internal SakiColorGrid Grid;
+    }
+    void SetBusy(bool busy)
+    {tools.Enabled=!busy;canvas.Enabled=!busy;close.Enabled=!busy;stop.Enabled=busy;save.Enabled=!busy&&solution!=null;UseWaitCursor=busy;}
+    void StartPreview()
+    {
+        int[] mask=SakiColorMask.Read(canvas.Mask,plane);bool found=false;
+        foreach(int p in mask)if((p&unchecked((int)0xff000000))!=0){found=true;break;}
+        if(!found){status.Text="Paint at least one color on the photograph.";return;}
+        InvalidateSolution();saving=false;SetBusy(true);status.Text="Optimizing color propagation...";
+        worker.RunWorkerAsync(new Job{Mask=mask,Edge=edge.Value,Intensity=intensity.Value});
+    }
+    void StartExport()
+    {
+        if(solution==null)return;saving=true;exported=null;SetBusy(true);status.Text="Reconstructing full-resolution PNG...";progress.Value=0;
+        worker.RunWorkerAsync(new Job{Grid=solution,Intensity=intensity.Value});
+    }
+    void RunWork(object sender,System.ComponentModel.DoWorkEventArgs e)
+    {
+        Job job=(Job)e.Argument;Func<bool> cancel=()=>worker.CancellationPending;
+        try {
+            if(job.Grid==null) {
+                pendingGrid=SakiColorRender.Optimize(plane,job.Mask,job.Edge,cancel,p=>worker.ReportProgress(p));
+                pendingPreview=SakiColorRender.Preview(plane,pendingGrid,job.Intensity,cancel);worker.ReportProgress(100);
+                SakiColorRender.CheckCancel(cancel);
+            }else {
+                exported=Program.SakiSaveColorized(path,fileLength,fileTicks,job.Grid,job.Intensity,cancel,p=>worker.ReportProgress(p));
+            }
+        }catch(OperationCanceledException){e.Cancel=true;}
+    }
+    void WorkCompleted(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e)
+    {
+        if(e.Error!=null||e.Cancelled) {
+            if(pendingPreview!=null){pendingPreview.Dispose();pendingPreview=null;}pendingGrid=null;
+            SetBusy(false);progress.Value=0;status.Text=e.Cancelled?"Cancelled.":"Error: "+e.Error.Message;
+            if(e.Error!=null)MessageBox.Show(this,e.Error.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);
+            return;
+        }
+        if(saving){SetBusy(false);progress.Value=100;status.Text="Saved: "+exported;MessageBox.Show(this,"Saved: "+exported+"\r\nOriginal unchanged.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);DialogResult=DialogResult.OK;Close();return;}
+        solution=pendingGrid;pendingGrid=null;canvas.SetPreview(pendingPreview);pendingPreview=null;SetBusy(false);progress.Value=100;
+        status.Text="Preview ready. Add marks to refine, or save a full-resolution PNG.";
+    }
+    protected override void Dispose(bool disposing)
+    {if(disposing){worker.Dispose();if(pendingPreview!=null)pendingPreview.Dispose();base.Dispose(disposing);gray.Dispose();return;}base.Dispose(disposing);}
 }
