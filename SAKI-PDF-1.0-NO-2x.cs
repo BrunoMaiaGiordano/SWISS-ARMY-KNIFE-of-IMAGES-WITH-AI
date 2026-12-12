@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -865,12 +865,13 @@ class Program
         if(errors.Count>0)MostrarRelatorioLote("SAKI | Colorize B&W","Saved: "+saved+" / "+arquivos.Count,errors);
     }
 
-    internal static string SakiSaveColorized(string path,long length,long ticks,SakiColorGrid grid,int intensity,Func<bool> cancel,Action<int> progress)
+    internal static string SakiSaveColorized(SakiColorSource snapshot,SakiColorGrid grid,int intensity,Func<bool> cancel,Action<int> progress)
     {
+        string path=snapshot.Path;
         string folder=Path.GetDirectoryName(path),temp=null;
         try {
             using(FileStream stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
-                if(stream.Length!=length||File.GetLastWriteTimeUtc(path).Ticks!=ticks)
+                if(stream.Length!=snapshot.Length||File.GetLastWriteTimeUtc(path).Ticks!=snapshot.LastWriteTicks)
                     throw new IOException("Source changed since the preview. Reopen the photograph.");
                 using(Image source=LerImagemConversao(stream)) {
                     VerificarImagemEstatica(source);OrientarFotoEdicao(source);
@@ -2061,14 +2062,21 @@ class Program
         w = (int)finalW; h = (int)finalH;
     }
 
-    static int[] PixelArtReadArgb(Bitmap bitmap)
+    static int[] PixelArtReadArgb(Bitmap bitmap, bool normalizeTransparent = false)
     {
         int w = bitmap.Width, h = bitmap.Height;
         int[] pixels = new int[checked(w * h)];
         BitmapData data = bitmap.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         try {
             for (int y = 0; y < h; y++)
-                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels, y * w, w);
+            {
+                int start = y * w;
+                Marshal.Copy(IntPtr.Add(data.Scan0, y * data.Stride), pixels, start, w);
+                // Normalize only for callers that match sprite edges.
+                if (normalizeTransparent)
+                    for (int x = 0; x < w; x++)
+                        if ((pixels[start + x] & unchecked((int)0xFF000000)) == 0) pixels[start + x] = 0;
+            }
         } finally { bitmap.UnlockBits(data); }
         return pixels;
     }
@@ -2123,10 +2131,8 @@ class Program
         double cos, sin;
         PixelArtRotationGeometry(new Size(source.Width, source.Height), angle, out w, out h, out cos, out sin);
         int sw = source.Width, sh = source.Height;
-        int[] pixels = PixelArtReadArgb(source);
         // RGB under zero alpha is irrelevant for edge matching; keep partial alpha intact.
-        for (int i = 0; i < pixels.Length; i++)
-            if ((pixels[i] & unchecked((int)0xFF000000)) == 0) pixels[i] = 0;
+        int[] pixels = PixelArtReadArgb(source, true);
         int magnification = 1;
         if (rotSprite && angle % 90 != 0)
         {
@@ -4748,17 +4754,25 @@ sealed class SakiPhotoLargePreview : Form
 
 sealed class SakiPhotoPresetForm : Form
 {
-    readonly List<PictureBox> pictures=new List<PictureBox>();
+    sealed class GalleryTile
+    {
+        internal readonly SakiPhotoPreset Preset;
+        internal readonly SakiCube Lut;
+        internal readonly PictureBox Photo;
+        internal GalleryTile(SakiPhotoPreset preset,SakiCube lut,PictureBox photo)
+        {Preset=preset;Lut=lut;Photo=photo;}
+    }
+    readonly List<GalleryTile> tiles=new List<GalleryTile>();
+    readonly Queue<GalleryTile> pending=new Queue<GalleryTile>();
     readonly ToolTip galleryTips=new ToolTip();
     readonly Bitmap sample;
     readonly SakiPhotoSettings settings;
     readonly List<SakiCube> luts;
     readonly TabControl tabs=new TabControl {Dock=DockStyle.Top};
-    readonly TableLayoutPanel grid=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=2,Margin=Padding.Empty,AutoScroll=false};
+    readonly FlowLayoutPanel grid=new FlowLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,
+        Padding=new Padding(4),AutoScroll=true,WrapContents=true,FlowDirection=FlowDirection.LeftToRight,BackColor=Color.White};
     readonly Label selectedLook=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
-    readonly Label pageInfo=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter};
-    readonly Button previous=new Button {Text="< Previous",Dock=DockStyle.Fill};
-    readonly Button next=new Button {Text="Next >",Dock=DockStyle.Fill};
+    readonly Label galleryInfo=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
     readonly Button import=new Button {Text="Import .cube...",Dock=DockStyle.Fill};
     readonly SakiPhotoSlider gramVignette=new SakiPhotoSlider("Vignette",0,100,0,1);
     readonly SakiPhotoSlider gramGrain=new SakiPhotoSlider("Film grain",0,100,0,1);
@@ -4769,8 +4783,7 @@ sealed class SakiPhotoPresetForm : Form
     readonly System.Windows.Forms.Timer refresh=new System.Windows.Forms.Timer {Interval=160};
     readonly TableLayoutPanel root=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Padding=new Padding(8),AutoScroll=false};
     readonly PictureBox selectedPreview=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(240,240,240)};
-    int page;
-    const int PageSize=8;
+    readonly System.Windows.Forms.Timer thumbnailTimer=new System.Windows.Forms.Timer {Interval=15};
     bool ready,disposed;
     internal event Action<SakiPhotoSettings> LookChanged;
     internal SakiPhotoSettings ResultSettings {get{return settings.Copy();}}
@@ -4795,9 +4808,7 @@ sealed class SakiPhotoPresetForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.Absolute,32));root.RowStyles.Add(new RowStyle(SizeType.Absolute,110));
         root.RowStyles.Add(new RowStyle(SizeType.Percent,100));root.RowStyles.Add(new RowStyle(SizeType.Absolute,33));root.RowStyles.Add(new RowStyle(SizeType.Absolute,40));
         root.Controls.Add(tabs,0,0);root.Controls.Add(BuildFilmControls(),0,1);
-        for(int c=0;c<4;c++)grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,25));
-        for(int r=0;r<2;r++)grid.RowStyles.Add(new RowStyle(SizeType.Percent,50));
-        root.Controls.Add(grid,0,2);root.Controls.Add(BuildPager(),0,3);root.Controls.Add(BuildFooter(),0,4);Controls.Add(root);
+        root.Controls.Add(grid,0,2);root.Controls.Add(BuildGalleryBar(),0,3);root.Controls.Add(BuildFooter(),0,4);Controls.Add(root);
     }
     Control BuildFilmControls()
     {
@@ -4816,11 +4827,11 @@ sealed class SakiPhotoPresetForm : Form
         galleryTips.SetToolTip(iso,"Film grain profile, not camera sensitivity. Set Film grain above zero to see the effect.");
         return panel;
     }
-    Control BuildPager()
+    Control BuildGalleryBar()
     {
-        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=4,RowCount=1,Margin=Padding.Empty};
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90));
-        bar.Controls.Add(previous,0,0);bar.Controls.Add(pageInfo,1,0);bar.Controls.Add(import,2,0);bar.Controls.Add(next,3,0);return bar;
+        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,130));
+        bar.Controls.Add(galleryInfo,0,0);bar.Controls.Add(import,1,0);return bar;
     }
     Control BuildFooter()
     {
@@ -4835,46 +4846,66 @@ sealed class SakiPhotoPresetForm : Form
     void WireEvents()
     {
         tabs.SelectedIndexChanged += delegate {if(ready)ChangeTab();};
-        previous.Click += delegate {if(page>0){page--;RenderPage();}};
-        next.Click += delegate {if((page+1)*PageSize<Count){page++;RenderPage();}};
         import.Click += delegate {ImportLuts();};
         foreach(SakiPhotoSlider slider in new[]{gramVignette,gramGrain,gramBloom,gramSize,gramRoughness})slider.ValueChanged += delegate {FilmChanged();};
         iso.SelectedIndexChanged += delegate {FilmChanged();};
-        refresh.Tick += delegate {refresh.Stop();RenderPage();};
+        refresh.Tick += delegate {refresh.Stop();RefreshThumbnails();};
+        thumbnailTimer.Tick += delegate {RenderNextThumbnail();};
     }
     SakiPhotoPreset[] Presets {get{return tabs.SelectedIndex==0?SakiPhotoPresets.Instagram:tabs.SelectedIndex==1?SakiPhotoPresets.Cinema:SakiPhotoPresets.Analog;}}
-    int Count {get{return tabs.SelectedIndex==3?luts.Count:Presets.Length;}}
     void ChangeTab()
     {
-        page=0;refresh.Stop();bool photo=tabs.SelectedIndex==0;
+        refresh.Stop();bool photo=tabs.SelectedIndex==0;
         root.GetControlFromPosition(0,1).Visible=photo;root.RowStyles[1].Height=photo?110:0;
-        import.Visible=tabs.SelectedIndex==3;RenderPage();
+        import.Visible=tabs.SelectedIndex==3;RebuildGallery();
     }
     void FilmChanged()
     {
         if(!ready)return;
         settings.Vignette=gramVignette.Value;settings.Grain=gramGrain.Value;settings.Bloom=gramBloom.Value;
         settings.GrainSize=gramSize.Value;settings.GrainRoughness=gramRoughness.Value;settings.FilmIso=(int)iso.SelectedItem;
-        NotifyLook();refresh.Stop();refresh.Start();
+        NotifyLook();thumbnailTimer.Stop();refresh.Stop();refresh.Start();
     }
     void ClearTiles()
     {
-        foreach(PictureBox photo in pictures){Image old=photo.Image;photo.Image=null;if(old!=null)old.Dispose();}
-        pictures.Clear();while(grid.Controls.Count>0){Control c=grid.Controls[0];grid.Controls.Remove(c);c.Dispose();}
+        thumbnailTimer.Stop();pending.Clear();
+        foreach(GalleryTile tile in tiles){Image old=tile.Photo.Image;tile.Photo.Image=null;if(old!=null)old.Dispose();}
+        tiles.Clear();while(grid.Controls.Count>0){Control c=grid.Controls[0];grid.Controls.Remove(c);c.Dispose();}
     }
-    void RenderPage()
+    void RebuildGallery()
     {
-        refresh.Stop();ClearTiles();grid.SuspendLayout();UseWaitCursor=true;
+        refresh.Stop();ClearTiles();grid.SuspendLayout();
         try {
-            int count=Count;page=Math.Min(page,Math.Max(0,(count-1)/PageSize));int first=page*PageSize;
-            for(int i=first;i<Math.Min(count,first+PageSize);i++) {
-                SakiPhotoPreset p=tabs.SelectedIndex==3?null:Presets[i];SakiCube lut=tabs.SelectedIndex==3?luts[i]:null;
-                AddTile(p,lut,i-first);
+            if(tabs.SelectedIndex==3) {
+                foreach(SakiCube lut in luts)AddTile(null,lut);
+            } else {
+                foreach(SakiPhotoPreset preset in Presets)AddTile(preset,null);
             }
-            previous.Enabled=page>0;next.Enabled=first+PageSize<count;
-            pageInfo.Text=count==0?"No LUTs imported":(first+1)+"–"+Math.Min(first+PageSize,count)+" / "+count;
-            UpdateSelectedLook();
-        } finally {grid.ResumeLayout(true);UseWaitCursor=false;}
+            grid.AutoScrollPosition=Point.Empty;
+        } finally {grid.ResumeLayout(true);}
+        RefreshThumbnails();
+    }
+    void RefreshThumbnails()
+    {
+        thumbnailTimer.Stop();pending.Clear();
+        foreach(GalleryTile tile in tiles)pending.Enqueue(tile);
+        UpdateSelectedLook();UpdateGalleryInfo();
+        if(pending.Count>0)thumbnailTimer.Start();
+    }
+    void RenderNextThumbnail()
+    {
+        if(pending.Count==0){thumbnailTimer.Stop();return;}
+        GalleryTile tile=pending.Dequeue();
+        try {
+            Bitmap image=new SakiPhotoEngine(Recipe(tile.Preset,tile.Lut)).Render(sample);
+            Image old=tile.Photo.Image;tile.Photo.Image=image;if(old!=null)old.Dispose();
+        } catch(Exception ex){galleryTips.SetToolTip(tile.Photo,ex.Message);}
+        UpdateGalleryInfo();if(pending.Count==0)thumbnailTimer.Stop();
+    }
+    void UpdateGalleryInfo()
+    {
+        string count=tabs.SelectedIndex==3?" LUTs":" filters";
+        galleryInfo.Text=tiles.Count==0?"No LUTs imported":tiles.Count+count+(pending.Count>0?" | Loading previews: "+(tiles.Count-pending.Count)+" / "+tiles.Count:"");
     }
     SakiPhotoSettings Recipe(SakiPhotoPreset p,SakiCube lut)
     {
@@ -4882,16 +4913,15 @@ sealed class SakiPhotoPresetForm : Form
         if((p!=null||lut!=null)&&recipe.Strength==0)recipe.Strength=1;
         return recipe;
     }
-    void AddTile(SakiPhotoPreset p,SakiCube lut,int index)
+    void AddTile(SakiPhotoPreset p,SakiCube lut)
     {
         string name=p!=null?p.Name:lut.Name;
-        Panel tile=new Panel {Dock=DockStyle.Fill,Margin=new Padding(4),BorderStyle=BorderStyle.FixedSingle,Cursor=Cursors.Hand};
+        Panel tile=new Panel {Width=166,Height=165,Margin=new Padding(4),BorderStyle=BorderStyle.FixedSingle,Cursor=Cursors.Hand};
         PictureBox photo=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(240,240,240),Cursor=Cursors.Hand};
-        try {photo.Image=new SakiPhotoEngine(Recipe(p,lut)).Render(sample);}catch(Exception ex){galleryTips.SetToolTip(photo,ex.Message);}
-        pictures.Add(photo);
+        tiles.Add(new GalleryTile(p,lut,photo));
         Button label=new Button {Text=name,Dock=DockStyle.Bottom,Height=34,FlatStyle=FlatStyle.Flat,BackColor=Color.White};label.FlatAppearance.BorderSize=0;
         galleryTips.SetToolTip(label,name);photo.Click += delegate {Choose(p,lut);};label.Click += delegate {Choose(p,lut);};tile.Click += delegate {Choose(p,lut);};
-        tile.Controls.Add(photo);tile.Controls.Add(label);grid.Controls.Add(tile,index%4,index/4);
+        tile.Controls.Add(photo);tile.Controls.Add(label);grid.Controls.Add(tile);
     }
     void UpdateSelectedLook()
     {
@@ -4923,13 +4953,19 @@ sealed class SakiPhotoPresetForm : Form
                     luts.Add(lut);
                 } catch(Exception ex){errors.Add(Path.GetFileName(path)+": "+ex.Message);}
             }
-            if(luts.Count>initial)page=initial/PageSize;RenderPage();
+            if(luts.Count>initial) {
+                // Append new LUTs without rebuilding existing tiles or losing the scroll position.
+                grid.SuspendLayout();
+                try {foreach(SakiCube lut in luts.GetRange(initial,luts.Count-initial))AddTile(null,lut);}
+                finally {grid.ResumeLayout(true);}
+                RefreshThumbnails();
+            }
             if(errors.Count>0)Program.MostrarRelatorioLote("SAKI | LUT import","Some LUTs could not be imported.",errors);
         }
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing&&!disposed){disposed=true;ready=false;refresh.Stop();refresh.Dispose();ClearTiles();Image old=selectedPreview.Image;selectedPreview.Image=null;if(old!=null)old.Dispose();sample.Dispose();galleryTips.Dispose();}
+        if(disposing&&!disposed){disposed=true;ready=false;refresh.Stop();refresh.Dispose();ClearTiles();thumbnailTimer.Dispose();Image old=selectedPreview.Image;selectedPreview.Image=null;if(old!=null)old.Dispose();sample.Dispose();galleryTips.Dispose();}
         base.Dispose(disposing);
     }
 }
@@ -5851,6 +5887,19 @@ static class SakiCinemaLogo
 
 // Smart Colorization: independent, offline, scribble-constrained chroma diffusion.
 // Original luminance and alpha are retained. No learned model or additional native library.
+// File identity captured before preview, checked again when exporting.
+sealed class SakiColorSource
+{
+    internal readonly string Path;
+    internal readonly long Length,LastWriteTicks;
+    internal SakiColorSource(string file)
+    {
+        Path=System.IO.Path.GetFullPath(file);
+        FileInfo info=new FileInfo(Path);
+        Length=info.Length;LastWriteTicks=info.LastWriteTimeUtc.Ticks;
+    }
+}
+
 sealed class SakiColorPlane
 {
     internal readonly int Width, Height;
@@ -5945,9 +5994,12 @@ static class SakiColorMask
         int[] pixels=new int[source.Luma.Length];
         BitmapData data=mask.LockBits(new Rectangle(0,0,mask.Width,mask.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
         try {
-            for(int y=0;y<mask.Height;y++)Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),pixels,y*mask.Width,mask.Width);
+            for(int y=0;y<mask.Height;y++) {
+                int start=y*mask.Width;
+                Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),pixels,start,mask.Width);
+                for(int x=0;x<mask.Width;x++)if(source.Alpha[start+x]==0)pixels[start+x]=0;
+            }
         } finally {mask.UnlockBits(data);}
-        for(int i=0;i<pixels.Length;i++)if(source.Alpha[i]==0)pixels[i]=0;
         return pixels;
     }
 }
@@ -5961,6 +6013,7 @@ sealed class SakiColorGrid
     internal readonly bool[] Fixed;
     readonly float[] east,south,diagonal,opacity;
     readonly float sensitivity;
+    float seedRed,seedBlue;int seededCells;
     internal SakiColorGrid(SakiColorPlane source,int[] marks,int maxSide,int protection)
     {
         double scale=Math.Min(1.0,maxSide/(double)Math.Max(source.Width,source.Height));
@@ -5982,10 +6035,17 @@ sealed class SakiColorGrid
                 Color c=Color.FromArgb(value);Red[k]+=SakiChroma.Red(c);Blue[k]+=SakiChroma.Blue(c);seeds[k]++;
             }
         }
-        for(int i=0;i<Y.Length;i++) {
+        for(int y=0;y<H;y++) NormalizeRow(y,count,seeds);
+    }
+    void NormalizeRow(int y,int[] count,int[] seeds)
+    {
+        // Normalize each cell and collect the seed mean in the same row-major pass.
+        int end=(y+1)*W;
+        for(int i=y*W;i<end;i++) {
             Y[i]/=Math.Max(1,count[i]);opacity[i]/=255f*Math.Max(1,count[i]);
             if(seeds[i]==0)continue;
             Fixed[i]=true;Red[i]/=seeds[i];Blue[i]/=seeds[i];
+            seedRed+=Red[i];seedBlue+=Blue[i];seededCells++;
         }
     }
     float Weight(float a,float b)
@@ -6006,12 +6066,11 @@ sealed class SakiColorGrid
     }
     internal void Initialize(SakiColorGrid prior)
     {
-        float r=0,b=0;int n=0;
-        for(int i=0;i<Fixed.Length;i++)if(Fixed[i]){r+=Red[i];b+=Blue[i];n++;}
-        if(n==0)throw new InvalidOperationException("Paint at least one color on a visible region.");
+        if(seededCells==0)throw new InvalidOperationException("Paint at least one color on a visible region.");
+        float r=seedRed/seededCells,b=seedBlue/seededCells;
         for(int y=0;y<H;y++)for(int x=0;x<W;x++) {
             int i=y*W+x;if(Fixed[i])continue;
-            if(prior==null){Red[i]=r/n;Blue[i]=b/n;}
+            if(prior==null){Red[i]=r;Blue[i]=b;}
             else prior.Sample((x+.5f)/W,(y+.5f)/H,Y[i],out Red[i],out Blue[i]);
         }
     }
@@ -6112,8 +6171,7 @@ sealed class SakiColorSolver
     internal void Solve(float[] values,int iterations)
     {
         float[] rhs=grid.RightSide(values);Multiply(values);
-        for(int i=0;i<rhs.Length;i++)residual[i]=rhs[i]-product[i];
-        double initial=Precondition(),rho=initial;
+        double initial=InitializeResidual(rhs),rho=initial;
         if(initial<1e-10)return;
         Array.Copy(product,direction,product.Length);
         for(int k=0;k<iterations;k++) {
@@ -6124,7 +6182,26 @@ sealed class SakiColorSolver
             UpdateDirection((float)(next/rho));rho=next;
         }
         // An iteration limit is intentional: preview-quality approximate solution.
-        for(int i=0;i<values.Length;i++)values[i]=Math.Max(-255,Math.Min(255,values[i]));
+        ClampSolution(values);
+    }
+    double InitializeResidual(float[] rhs)
+    {
+        // Fuse residual initialization and diagonal preconditioning, saving a full pass.
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            int end=(y+1)*grid.W;
+            for(int i=y*grid.W;i<end;i++) {
+                residual[i]=rhs[i]-product[i];
+                product[i]=residual[i]*grid.InverseDiagonal(i);
+            }
+        });
+        return Dot(residual,product);
+    }
+    void ClampSolution(float[] values)
+    {
+        System.Threading.Tasks.Parallel.For(0,grid.H,options,delegate(int y) {
+            int end=(y+1)*grid.W;
+            for(int i=y*grid.W;i<end;i++)values[i]=Math.Max(-255,Math.Min(255,values[i]));
+        });
     }
 }
 
@@ -6168,16 +6245,16 @@ static class SakiColorRender
             CheckCancel(stop);
             for(int x=0;x<plane.Width;x++) {
                 int i=y*plane.Width+x,j=x*4;
-                Pixel(row,j,plane.Luma[i],grid,(x+.5f)/plane.Width,(y+.5f)/plane.Height,intensity);
+                Pixel(row,j,plane.Luma[i],grid,new PointF((x+.5f)/plane.Width,(y+.5f)/plane.Height),intensity);
                 row[j+3]=plane.Alpha[i];
             }
             Marshal.Copy(row,0,IntPtr.Add(data.Scan0,checked(y*data.Stride)),row.Length);
         }
     }
-    static void Pixel(byte[] row,int j,byte l,SakiColorGrid grid,float u,float v,int intensity)
+    static void Pixel(byte[] row,int j,byte l,SakiColorGrid grid,PointF uv,int intensity)
     {
         if(grid==null||intensity==0){row[j]=row[j+1]=row[j+2]=l;return;}
-        float r,b;grid.Sample(u,v,l,out r,out b);
+        float r,b;grid.Sample(uv.X,uv.Y,l,out r,out b);
         float strength=intensity/100f;SakiChroma.Write(row,j,l,r*strength,b*strength);
     }
     internal static void FullResolution(Bitmap image,SakiColorGrid grid,int intensity,Func<bool> stop)
@@ -6200,7 +6277,7 @@ static class SakiColorRender
             IntPtr ptr=IntPtr.Add(data.Scan0,checked(y*data.Stride));Marshal.Copy(ptr,row,0,row.Length);
             for(int x=0;x<w;x++) {
                 int j=x*4;byte l=SakiChroma.Luma(row[j+2],row[j+1],row[j]);
-                Pixel(row,j,l,grid,(x+.5f)/w,(y+.5f)/h,intensity);
+                Pixel(row,j,l,grid,new PointF((x+.5f)/w,(y+.5f)/h),intensity);
             }
             Marshal.Copy(row,0,ptr,row.Length);
         }
@@ -6290,8 +6367,7 @@ sealed class SakiColorCanvas : Control
 
 sealed class SakiColorizeForm : Form
 {
-    readonly string path;
-    readonly long fileLength,fileTicks;
+    readonly SakiColorSource source;
     readonly SakiColorPlane plane;
     readonly Bitmap gray;
     readonly SakiColorCanvas canvas;
@@ -6315,7 +6391,7 @@ sealed class SakiColorizeForm : Form
     Color selectedInk=Color.FromArgb(204,142,105);
     internal SakiColorizeForm(string file,int index,int total)
     {
-        path=Path.GetFullPath(file);FileInfo info=new FileInfo(path);fileLength=info.Length;fileTicks=info.LastWriteTimeUtc.Ticks;
+        source=new SakiColorSource(file);string path=source.Path;
         using(Bitmap thumb=Program.SakiPhotoThumbnail(path,1200))plane=new SakiColorPlane(thumb);
         gray=SakiColorRender.GrayPreview(plane);canvas=new SakiColorCanvas(gray){Dock=DockStyle.Fill,Margin=Padding.Empty};
         Text="SAKI | Colorize B&W - "+index+" / "+total+" - "+Path.GetFileName(path);
@@ -6426,7 +6502,7 @@ sealed class SakiColorizeForm : Form
                 pendingPreview=SakiColorRender.Preview(plane,pendingGrid,job.Intensity,cancel);worker.ReportProgress(100);
                 SakiColorRender.CheckCancel(cancel);
             }else {
-                exported=Program.SakiSaveColorized(path,fileLength,fileTicks,job.Grid,job.Intensity,cancel,p=>worker.ReportProgress(p));
+                exported=Program.SakiSaveColorized(source,job.Grid,job.Intensity,cancel,p=>worker.ReportProgress(p));
             }
         }catch(OperationCanceledException){e.Cancel=true;}
     }
