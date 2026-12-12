@@ -4167,6 +4167,31 @@ sealed class SakiPhotoSlider : UserControl
     internal int Value { get { return bar.Value; } set { bar.Value=value; } }
 }
 
+// Fixed-height control rows. The unused space is outside the controls, never inside a slider.
+sealed class SakiPhotoControlStack : Panel
+{
+    readonly List<KeyValuePair<Control,int>> rows=new List<KeyValuePair<Control,int>>();
+    internal SakiPhotoControlStack(){AutoScroll=false;Margin=Padding.Empty;BackColor=Color.White;}
+    internal void AddRow(Control control,int height)
+    {
+        control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Top|AnchorStyles.Left;
+        control.Margin=Padding.Empty;rows.Add(new KeyValuePair<Control,int>(control,height));Controls.Add(control);
+    }
+    static int Scaled(int value,float scale){return Math.Max(1,(int)Math.Round(value*scale));}
+    internal int RequiredHeight(float scale)
+    {
+        int height=0;foreach(var row in rows)height+=Scaled(row.Value,scale);return height;
+    }
+    internal void ArrangeRows(float scale)
+    {
+        int y=0,pad=Scaled(3,scale),width=Math.Max(1,ClientSize.Width-2*pad);
+        SuspendLayout();
+        try {
+            foreach(var row in rows){int height=Scaled(row.Value,scale);row.Key.SetBounds(pad,y,width,height);y+=height;}
+        } finally {ResumeLayout(false);}
+    }
+}
+
 sealed class SakiPhotoEditorForm : Form
 {
     readonly List<string> paths;
@@ -4217,8 +4242,10 @@ sealed class SakiPhotoEditorForm : Form
     int previewRevision;
     int photogramGrain, photogramVignette, photogramBloom;
     int filmIso=400,grainSize=35,grainRoughness=50;
-    TableLayoutPanel previewGrid,body,controlColumns,primaryControls,secondaryControls;
-    int layoutMode=-1;
+    TableLayoutPanel body;
+    Panel previewGrid,controlHost;
+    readonly Panel[] previewTiles=new Panel[9];
+    SakiPhotoControlStack primaryControls,secondaryControls;
     bool arrangingControls;
     SakiPhotoLargePreview largePreview;
     internal SakiPhotoSettings Settings { get; private set; }
@@ -4237,11 +4264,8 @@ sealed class SakiPhotoEditorForm : Form
     }
     static Label Heading(string text)
     { return new Label { Text=text, Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, Font=new Font("Segoe UI",10f,FontStyle.Bold), ForeColor=Color.FromArgb(80,30,49) }; }
-    static void AddRow(TableLayoutPanel t,Control control,int height)
-    {
-        int row=t.RowCount++; t.RowStyles.Add(new RowStyle(SizeType.Absolute,height));
-        control.Dock=DockStyle.Fill; control.Margin=new Padding(3,1,3,1); t.Controls.Add(control,0,row);
-    }
+    static void AddRow(SakiPhotoControlStack stack,Control control,int height)
+    {stack.AddRow(control,height);}
     void BuildLayout()
     {
         TableLayoutPanel root=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Padding=new Padding(12), BackColor=Color.White };
@@ -4271,113 +4295,126 @@ sealed class SakiPhotoEditorForm : Form
         panel.Controls.Add(Heading("Batch preview"),0,0);
         FlowLayoutPanel nav=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false,AutoScroll=false,Margin=Padding.Empty };
         nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before}); panel.Controls.Add(nav,0,1);
-        TableLayoutPanel grid=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=3,RowCount=3,BackColor=Color.FromArgb(230,230,230),Padding=new Padding(1),Margin=Padding.Empty };
-        previewGrid=grid;
-        for(int i=0;i<3;i++){grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));grid.RowStyles.Add(new RowStyle(SizeType.Percent,100f/3));}
+        previewGrid=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
         for(int i=0;i<9;i++) {
             int index=i;
-            TableLayoutPanel tile=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(1),BackColor=Color.White };
-            tile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));tile.RowStyles.Add(new RowStyle(SizeType.Percent,100));tile.RowStyles.Add(new RowStyle(SizeType.Absolute,20));
-            views[i]=new PictureBox { Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.FromArgb(243,243,243),Margin=Padding.Empty,Cursor=Cursors.Hand };
-            captions[i]=new Label { Dock=DockStyle.Fill,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty,ForeColor=Color.DimGray };
-            views[i].Click += delegate { SelectTile(index); };
-            views[i].DoubleClick += delegate { if(SelectTile(index))OpenLargePreview(); };
-            captions[i].Click += delegate { SelectTile(index); };
-            tile.Controls.Add(views[i],0,0);tile.Controls.Add(captions[i],0,1);grid.Controls.Add(tile,i%3,i/3);
+            Panel tile=new Panel {BackColor=Color.White,Visible=false};previewTiles[i]=tile;
+            views[i]=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.White,Margin=Padding.Empty,Cursor=Cursors.Hand};
+            captions[i]=new Label {Dock=DockStyle.Bottom,Height=20,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty,ForeColor=Color.DimGray};
+            views[i].Click += delegate {SelectTile(index);};
+            views[i].DoubleClick += delegate {if(SelectTile(index))OpenLargePreview();};
+            captions[i].Click += delegate {SelectTile(index);};
+            tile.Controls.Add(views[i]);tile.Controls.Add(captions[i]);previewGrid.Controls.Add(tile);
         }
-        panel.Controls.Add(grid,0,2); panel.Controls.Add(selectionLabel,0,3); return panel;
+        previewGrid.SizeChanged += delegate {LayoutPreviewTiles();};
+        panel.Controls.Add(previewGrid,0,2);panel.Controls.Add(selectionLabel,0,3);return panel;
     }
-    static TableLayoutPanel ControlStack()
+    int PagePhotoCount(){return Math.Max(0,Math.Min(9,paths.Count-page*9));}
+    static int[] PreviewRows(int count)
     {
-        TableLayoutPanel stack=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=0,Margin=Padding.Empty,Padding=new Padding(2,0,2,0)};
-        stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));return stack;
+        switch(count){
+            case 1:return new[]{1};case 2:return new[]{2};case 3:return new[]{3};
+            case 4:return new[]{2,2};case 5:return new[]{3,2};case 6:return new[]{3,3};
+            case 7:return new[]{3,2,2};case 8:return new[]{3,3,2};case 9:return new[]{3,3,3};
+            default:return new int[0];
+        }
+    }
+    void LayoutPreviewTiles()
+    {
+        if(previewGrid==null||previewTiles[8]==null||closed)return;
+        int[] rows=PreviewRows(PagePhotoCount());int index=0;
+        int width=previewGrid.ClientSize.Width,height=previewGrid.ClientSize.Height;
+        previewGrid.SuspendLayout();
+        try {
+            for(int y=0;y<rows.Length;y++) {
+                int top=y*height/rows.Length,bottom=(y+1)*height/rows.Length;
+                for(int x=0;x<rows[y];x++) {
+                    int left=x*width/rows[y],right=(x+1)*width/rows[y];
+                    Panel tile=previewTiles[index++];
+                    tile.SetBounds(left+1,top+1,Math.Max(1,right-left-2),Math.Max(1,bottom-top-2));tile.Visible=true;
+                }
+            }
+            for(;index<9;index++)previewTiles[index].Visible=false;
+        } finally {previewGrid.ResumeLayout(true);}
     }
     Control BuildControls()
     {
-        Panel host=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
-        primaryControls=ControlStack();secondaryControls=ControlStack();
+        controlHost=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
+        primaryControls=new SakiPhotoControlStack();secondaryControls=new SakiPhotoControlStack();
         BuildPrimaryControls(primaryControls);BuildSecondaryControls(secondaryControls);
-        controlColumns=new TableLayoutPanel {Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=1,RowCount=2};
-        controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        controlColumns.RowStyles.Add(new RowStyle(SizeType.Absolute,StackHeight(primaryControls)));
-        controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,0,1);
-        host.Controls.Add(controlColumns);layoutMode=0;
-        return host;
+        controlHost.Controls.Add(primaryControls);controlHost.Controls.Add(secondaryControls);
+        controlHost.SizeChanged += delegate {ArrangeControls();};
+        return controlHost;
     }
-    void BuildPrimaryControls(TableLayoutPanel stack)
+    void BuildPrimaryControls(SakiPhotoControlStack stack)
     {
         PictureBox logo=new PictureBox {Image=cinemaLogo=SakiCinemaLogo.Create(),SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.White};
         AddRow(stack,logo,102);
-        AddRow(stack,Heading("Presets"),20);
+        AddRow(stack,Heading("Presets"),18);
         Button browse=new Button {Text="🎞 PhotoGRAM/Absolute CINEMA!",BackColor=Color.FromArgb(192,0,108),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
-        browse.FlatAppearance.BorderSize=0;browse.Click += delegate { BrowsePresets(); };AddRow(stack,browse,32);
-        AddRow(stack,presetName,21);AddRow(stack,strength,25);
+        browse.FlatAppearance.BorderSize=0;browse.Click += delegate { BrowsePresets(); };AddRow(stack,browse,28);
+        AddRow(stack,presetName,18);AddRow(stack,strength,23);
         TableLayoutPanel engineHeader=new TableLayoutPanel {ColumnCount=2,RowCount=1,Margin=Padding.Empty};
-        engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
+        engineHeader.RowStyles.Add(new RowStyle(SizeType.Percent,100));engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));engineHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,115));
         gpu.Margin=Padding.Empty;gpu.Dock=DockStyle.Fill;
         engineHeader.Controls.Add(Heading("Controls"),0,0);engineHeader.Controls.Add(gpu,1,0);AddRow(stack,engineHeader,20);
         tips.SetToolTip(gpu,"Use OpenCL GPU when available; uncheck for CPU multicore only.");
         TableLayoutPanel curveHeader=new TableLayoutPanel {ColumnCount=3,RowCount=1,Margin=Padding.Empty};
-        curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,42));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,58));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));
+        curveHeader.RowStyles.Add(new RowStyle(SizeType.Percent,100));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,42));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,58));curveHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));
         Label curveLabel=new Label {Text="Curves",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
         ComboBox channel=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill,Margin=Padding.Empty};
         channel.Items.AddRange(new object[]{"RGB (master)","Red","Green","Blue"});channel.SelectedIndex=0;
         channel.SelectedIndexChanged += delegate {curve.Channel=channel.SelectedIndex;};
         Button resetCurve=new Button {Text="Reset",Dock=DockStyle.Fill,Margin=new Padding(2,0,0,0)};resetCurve.Click += delegate {curve.ResetChannel();};
-        curveHeader.Controls.Add(curveLabel,0,0);curveHeader.Controls.Add(channel,1,0);curveHeader.Controls.Add(resetCurve,2,0);AddRow(stack,curveHeader,27);
-        AddRow(stack,curve,88);tips.SetToolTip(curve,"Click / drag points. Right-click to remove.");
-        AddRow(stack,Heading("Levels"),20);AddRow(stack,black,25);AddRow(stack,white,25);AddRow(stack,gamma,25);
+        curveHeader.Controls.Add(curveLabel,0,0);curveHeader.Controls.Add(channel,1,0);curveHeader.Controls.Add(resetCurve,2,0);AddRow(stack,curveHeader,25);
+        curve.MinimumSize=new Size(180,76);AddRow(stack,curve,82);tips.SetToolTip(curve,"Click / drag points. Right-click to remove.");
+        AddRow(stack,Heading("Levels"),18);AddRow(stack,black,23);AddRow(stack,white,23);AddRow(stack,gamma,23);
     }
-    void BuildSecondaryControls(TableLayoutPanel stack)
+    void BuildSecondaryControls(SakiPhotoControlStack stack)
     {
-        AddRow(stack,brightness,25);AddRow(stack,contrast,25);AddRow(stack,saturation,25);AddRow(stack,exposure,25);
-        AddRow(stack,Heading("Hue / Saturation"),21);
-        hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,27);
-        AddRow(stack,hueShift,25);AddRow(stack,hueSat,25);AddRow(stack,hueLight,25);AddRow(stack,hueOverlap,25);
-        AddRow(stack,Heading("Advanced adjustments"),20);
-        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) AddRow(stack,slider,25);
+        AddRow(stack,brightness,23);AddRow(stack,contrast,23);AddRow(stack,saturation,23);AddRow(stack,exposure,23);
+        AddRow(stack,Heading("Hue / Saturation"),18);
+        hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,25);
+        AddRow(stack,hueShift,23);AddRow(stack,hueSat,23);AddRow(stack,hueLight,23);AddRow(stack,hueOverlap,23);
+        AddRow(stack,Heading("Advanced adjustments"),18);
+        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) AddRow(stack,slider,23);
         tips.SetToolTip(hdr,"Single-image HDR look: tonal compression and local detail. Not true HDR capture.");
         tips.SetToolTip(sharpness,"Luminance sharpening; preserves alpha. Full-resolution output uses the native pixel grid.");
-        // Absorb unused height without stretching the final slider.
-        stack.RowCount++;
-        stack.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-    }
-    static int StackHeight(TableLayoutPanel stack)
-    {
-        int height=stack.Padding.Vertical;
-        foreach(RowStyle row in stack.RowStyles)
-            if(row.SizeType==SizeType.Absolute) height+=(int)Math.Ceiling(row.Height);
-        return height;
     }
     void ArrangeControls()
     {
-        if(arrangingControls||body==null||primaryControls==null||secondaryControls==null||controlColumns==null||closed)return;
-        int primaryHeight=StackHeight(primaryControls),secondaryHeight=StackHeight(secondaryControls);
-        int unit=Math.Max(15,Font.Height);
-        int singleWidth=(340*unit+7)/15,doubleWidth=2*singleWidth;
-        // Keep every adjustment visible: single column when tall enough, two when short.
-        int mode=body.ClientSize.Height>=primaryHeight+secondaryHeight+8?0:1;
-        if(mode==1)doubleWidth=Math.Min(doubleWidth,Math.Max(520,body.ClientSize.Width-220));
-        if(mode==layoutMode && (int)body.ColumnStyles[1].Width==(mode==1?doubleWidth:singleWidth))return;
-        arrangingControls=true;body.SuspendLayout();controlColumns.SuspendLayout();
+        if(arrangingControls||body==null||controlHost==null||primaryControls==null||secondaryControls==null||closed)return;
+        if(body.ClientSize.Width<=0||body.ClientSize.Height<=0)return;
+        arrangingControls=true;
         try {
-            body.ColumnStyles[1].Width=mode==1?doubleWidth:singleWidth;
-            primaryControls.Parent=null;secondaryControls.Parent=null;
-            controlColumns.ColumnStyles.Clear();controlColumns.RowStyles.Clear();
-            if(mode==1) {
-                controlColumns.ColumnCount=2;controlColumns.RowCount=1;
-                controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));
-                controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-                controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,1,0);
-            } else {
-                controlColumns.ColumnCount=1;controlColumns.RowCount=2;
-                controlColumns.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-                controlColumns.RowStyles.Add(new RowStyle(SizeType.Absolute,primaryHeight));controlColumns.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-                controlColumns.Controls.Add(primaryControls,0,0);controlColumns.Controls.Add(secondaryControls,0,1);
+            float normalScale=Math.Max(1f,Font.Height/15f);
+            float scale=normalScale;
+            // Slightly tighten rows before switching to the wider two-column layout.
+            // At normal DPI the 23px slider rows never shrink below 21px.
+            float minimumScale=Math.Min(normalScale,Math.Max(.94f,(Font.Height+5)/23f));
+            int gap=Math.Max(2,(int)Math.Round(4*normalScale));
+            int first=primaryControls.RequiredHeight(scale),second=secondaryControls.RequiredHeight(scale);
+            while(first+second+gap>body.ClientSize.Height && scale>minimumScale+.001f) {
+                scale=Math.Max(minimumScale,scale-.02f);
+                first=primaryControls.RequiredHeight(scale);second=secondaryControls.RequiredHeight(scale);
             }
-            layoutMode=mode;
-        } finally {controlColumns.ResumeLayout(true);body.ResumeLayout(true);arrangingControls=false;}
+            bool single=body.ClientSize.Height>=first+second+gap;
+            if(!single){scale=normalScale;first=primaryControls.RequiredHeight(scale);second=secondaryControls.RequiredHeight(scale);}
+            int desired=(int)Math.Round((single?350:580)*normalScale);
+            int previewMinimum=(int)Math.Round(280*normalScale);
+            int width=Math.Min(desired,Math.Max(1,body.ClientSize.Width-previewMinimum));
+            if(Math.Abs(body.ColumnStyles[1].Width-width)>0.5f){body.ColumnStyles[1].Width=width;body.PerformLayout();}
+            int available=controlHost.ClientSize.Width;
+            if(single){
+                primaryControls.SetBounds(0,0,available,first);
+                secondaryControls.SetBounds(0,first+gap,available,second);
+            } else {
+                int left=Math.Max(1,(available-gap)/2);
+                primaryControls.SetBounds(0,0,left,first);
+                secondaryControls.SetBounds(left+gap,0,Math.Max(1,available-left-gap),second);
+            }
+            primaryControls.ArrangeRows(scale);secondaryControls.ArrangeRows(scale);
+        } finally {arrangingControls=false;}
     }
     void WireEvents()
     {
@@ -4438,12 +4475,14 @@ sealed class SakiPhotoEditorForm : Form
     void LoadPage(int preferredTile=-1)
     {
         timer.Stop(); UseWaitCursor=true;activeTile=-1;
+        int count=PagePhotoCount(),maxSide=count==1?1280:count<=4?800:420;
+        LayoutPreviewTiles();
         try {
             for(int i=0;i<9;i++) {
                 ClearTile(i);int k=page*9+i;captions[i].Text="";tips.SetToolTip(views[i],"");tips.SetToolTip(captions[i],"");
                 if(k>=paths.Count)continue;
                 string path=paths[k];captions[i].Text=Path.GetFileName(path);tips.SetToolTip(views[i],path);tips.SetToolTip(captions[i],path);
-                try { originals[i]=thumbCache.Get(ImageKey(path),delegate {return Program.SakiPhotoThumbnail(path,420);});if(activeTile<0)activeTile=i; }
+                try { originals[i]=thumbCache.Get(ImageKey(path)+"|"+maxSide,delegate {return Program.SakiPhotoThumbnail(path,maxSide);});if(activeTile<0)activeTile=i; }
                 catch(Exception ex){captions[i].Text="[!] "+Path.GetFileName(path);tips.SetToolTip(views[i],ex.Message);tips.SetToolTip(captions[i],ex.Message);}
             }
             if(preferredTile>=0&&preferredTile<9)activeTile=preferredTile;
