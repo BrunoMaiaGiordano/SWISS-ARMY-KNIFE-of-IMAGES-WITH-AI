@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -189,6 +189,7 @@ class Program
             }
         }
 
+        InstalarMenuRaw(exePath, avisos);
         using (RegistryKey pdfKey = Registry.CurrentUser.CreateSubKey(string.Format(baseMenuPath, "pdf")))
         {
             pdfKey.SetValue("MUIVerb", "Swiss Army Knife of Images");
@@ -206,6 +207,21 @@ class Program
             uninstallKey.SetValue("DisplayName", "Swiss Army Knife of Images");
             uninstallKey.SetValue("UninstallString", string.Format("\"{0}\" -uninstall", exePath));
             uninstallKey.SetValue("DisplayIcon", exePath);
+        }
+    }
+
+    static void InstalarMenuRaw(string exePath,List<string> avisos)
+    {
+        foreach(string ext in SakiRaw.Extensions){
+            using(RegistryKey key=Registry.CurrentUser.CreateSubKey(string.Format(baseMenuPath,ext))){
+                key.SetValue("MUIVerb","Swiss Army Knife of Images");key.SetValue("SubCommands","");key.SetValue("Icon",exePath);
+                using(RegistryKey shell=key.CreateSubKey("shell")){
+                    using(ConfigurarItemMenu(shell,"00_PhotoEditor","🙌 Absolute CINEMA! (RAW)","",string.Format("\"{0}\" -photoedit \"%1\"",exePath),avisos)){}
+                    using(ConfigurarItemMenu(shell,"01_View","👁 View/Slideshow","",string.Format("\"{0}\" -view \"%1\"",exePath),avisos)){}
+                    using(ConfigurarItemMenu(shell,"02_Converter","🔀 Convert image(s)","",string.Format("\"{0}\" -convert \"%1\"",exePath),avisos)){}
+                    using(ConfigurarItemMenu(shell,"10_About","ℹ About","",string.Format("\"{0}\" -about \"%1\"",exePath),avisos)){}
+                }
+            }
         }
     }
 
@@ -229,6 +245,7 @@ class Program
 
     public static Image CarregarImagem(string caminho)
     {
+        if(SakiRaw.IsRaw(caminho))return SakiRaw.Decode(caminho).Bitmap8();
         try
         {
             byte[] bytes = File.ReadAllBytes(caminho);
@@ -258,6 +275,7 @@ class Program
         string acao = args[0];
         if (acao == "-uninstall") { DesinstalarCaniveteLocal(); return; }
         if (acao == "-about") { MostrarSobre(); return; }
+        if (acao == "-rawcheck") { DiagnosticarRaw(args); return; }
 
         if (acao == "-pdfview")
         {
@@ -293,8 +311,22 @@ class Program
         }
     }
 
+    static void DiagnosticarRaw(string[] args)
+    {
+        if(args.Length<2){MessageBox.Show("Usage: SAKI.exe -rawcheck \"photo.dng\"","SAKI | RAW check");return;}
+        try{
+            SakiRawFrame frame=SakiRaw.Decode(args[1]);var values=new HashSet<ushort>();
+            int step=Math.Max(1,frame.Pixels.Length/1000000);
+            for(int i=0;i<frame.Pixels.Length;i+=step)values.Add(SakiRawFrame.Word(frame.Pixels[i]));
+            MessageBox.Show("LibRaw RGB16 decoded successfully.\r\n"+frame.Width+" x "+frame.Height+"\r\nFloat32 working buffer (RGB).\r\nDistinct RGB16 sample values: "+values.Count+"\r\nNo files written.","SAKI | RAW check");
+        }catch(Exception ex){MessageBox.Show(ex.GetType().Name+": "+ex.Message,"SAKI | RAW check",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+    }
+
     static void ExecutarLote(string acao, List<string> arquivos)
     {
+        if(acao!="-view"&&acao!="-convert"&&acao!="-photoedit"&&acao!="-colorize"&&arquivos.Exists(SakiRaw.IsRaw)){
+            MessageBox.Show("RAW originals are protected. Use Absolute CINEMA!, View or Convert first.","SAKI | RAW",MessageBoxButtons.OK,MessageBoxIcon.Information);return;
+        }
         switch (acao)
         {
             case "-view": ExecutarVisualizador(arquivos); break;
@@ -320,6 +352,7 @@ class Program
         {
             HashSet<string> formatos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string ext in extensoes) formatos.Add("." + ext);
+            foreach (string ext in SakiRaw.Extensions) formatos.Add("." + ext);
             foreach (string caminho in Directory.EnumerateFiles(pasta))
                 if (formatos.Contains(Path.GetExtension(caminho))) imagensDaPasta.Add(caminho);
             imagensDaPasta.Sort((a, b) => string.Compare(a, b, StringComparison.OrdinalIgnoreCase));
@@ -500,8 +533,10 @@ class Program
             Label lbl = new Label { Text = "Choose the output format:", Left = 20, Top = 15, Width = 310 };
             ComboBox combo = new ComboBox { Left = 20, Top = 40, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList };
             combo.Items.AddRange(new string[] { "JPEG (.jpg)", "PNG (.png)", "GIF (.gif)", "BMP (.bmp)", "WebP (.webp)", "JFIF (.jfif)" });
-            combo.SelectedIndex = 0;
-            Label info = new Label { Text = "Originals are moved to BACKUP after verification. Existing files are never overwritten.", Left = 20, Top = 75, Width = 310, Height = 43 };
+            bool rawOnly=arquivos.Count>0&&arquivos.TrueForAll(SakiRaw.IsRaw);
+            if(rawOnly)combo.Items.AddRange(new object[]{"TIFF RGB16 (.tif)","PNG RGB16 (.png)"});
+            combo.SelectedIndex = rawOnly?6:0;
+            Label info = new Label { Text = rawOnly?"RAW originals are preserved. RGB16 options retain high precision; other outputs use 8-bit pixels.":"Originals are moved to BACKUP after verification. RAW originals stay in place. No overwrites.", Left = 20, Top = 75, Width = 310, Height = 43 };
             Button btn = new Button { Text = "Convert", Left = 230, Top = 125, Width = 100, DialogResult = DialogResult.OK };
             Button cancel = new Button { Text = "Cancel", Left = 120, Top = 125, Width = 100, DialogResult = DialogResult.Cancel };
             form.Controls.AddRange(new Control[] { lbl, combo, info, btn, cancel });
@@ -509,6 +544,7 @@ class Program
             form.CancelButton = cancel;
             if (form.ShowDialog() != DialogResult.OK) return;
 
+            if(rawOnly&&combo.SelectedIndex>=6){ExecutarConversaoRaw16(arquivos,combo.SelectedIndex==6?".tif":".png");return;}
             ImageFormat formatoAlvo = ImageFormat.Jpeg;
             string extAlvo = ".jpg";
             bool converterParaWebP = false;
@@ -523,6 +559,26 @@ class Program
 
             ExecutarConversao(arquivos, formatoAlvo, extAlvo, converterParaWebP);
         }
+    }
+
+    static void ExecutarConversaoRaw16(List<string> arquivos,string extension)
+    {
+        int saved=0;var errors=new List<string>();
+        ExecutarComProgresso("SAKI | Convert RAW RGB16",arquivos.Count,delegate(Action<int,string> report){
+            int done=0;
+            foreach(string file in arquivos){
+                string temp=null;
+                try{
+                    report(done,"Developing: "+Path.GetFileName(file));
+                    string path=Path.GetFullPath(file);
+                    SakiRawFrame frame=SakiRaw.Decode(path);
+                    SakiRawOutput.Save(frame,Path.GetDirectoryName(path),extension,ref temp);
+                    MoverConversaoSemSobrescrever(temp,Path.ChangeExtension(path,extension));temp=null;saved++;
+                }catch(Exception ex){errors.Add(file+" | "+ex.Message);}
+                finally{LimparTemporario(temp,errors);report(++done,"Processed: "+Path.GetFileName(file));}
+            }
+        });
+        MostrarRelatorioLote("SAKI | Convert RAW RGB16","Converted: "+saved+" / "+arquivos.Count+"\r\nRAW originals kept unchanged.",errors);
     }
 
     static void ExecutarConversao(List<string> arquivos, ImageFormat formatoAlvo, string extAlvo, bool converterParaWebP)
@@ -567,13 +623,13 @@ class Program
                     }
 
                     ValidarImagemConversao(temporario, formatoAlvo, converterParaWebP, largura, altura);
-                    string pastaBackup = Path.Combine(pasta, "BACKUP");
-                    Directory.CreateDirectory(pastaBackup);
                     string destino = MoverConversaoSemSobrescrever(temporario, Path.ChangeExtension(arq, extAlvo));
                     temporario = null;
                     convertidos++;
+                    if(SakiRaw.IsRaw(arq))continue;
                     try
                     {
+                        string pastaBackup=Path.Combine(pasta,"BACKUP");Directory.CreateDirectory(pastaBackup);
                         MoverConversaoSemSobrescrever(arq, Path.Combine(pastaBackup, Path.GetFileName(arq)));
                         backups++;
                     }
@@ -638,6 +694,8 @@ class Program
 
     static Image LerImagemConversao(Stream stream)
     {
+        FileStream file=stream as FileStream;
+        if(file!=null&&SakiRaw.IsRaw(file.Name))return SakiRaw.Decode(file.Name).Bitmap8();
         if (!EhWebPConversao(stream)) return Image.FromStream(stream, false, true);
         byte[] bytes = new byte[checked((int)stream.Length)];
         int lidos = 0;
@@ -857,7 +915,23 @@ class Program
             if (form.ShowDialog() != DialogResult.OK) return;
             settings = form.Settings;
         }
+        if(arquivos.Exists(SakiRaw.IsRaw)&&!EscolherSaidaRaw(settings))return;
         ExecutarEdicaoFotos(arquivos, settings);
+    }
+
+    static bool EscolherSaidaRaw(SakiPhotoSettings settings)
+    {
+        using(Form form=new Form{Text="SAKI | RAW export",ClientSize=new Size(410,155),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,StartPosition=FormStartPosition.CenterScreen}){
+            Label label=new Label{Text="RAW output format (originals are kept unchanged):",Left=15,Top=14,Width=380,Height=24};
+            ComboBox format=new ComboBox{Left=15,Top=43,Width=380,DropDownStyle=ComboBoxStyle.DropDownList};
+            format.Items.AddRange(new object[]{"TIFF - 16 bits/channel (RGB)","PNG - 16 bits/channel (RGB)","JPEG - 8 bits/channel (quality 95)"});format.SelectedIndex=0;
+            Label info=new Label{Text="Non-RAW photos keep their usual output format.",Left=15,Top=78,Width=380,Height=23};
+            Button ok=new Button{Text="Export",Left=215,Top=112,Width=85,DialogResult=DialogResult.OK};
+            Button cancel=new Button{Text="Cancel",Left=310,Top=112,Width=85,DialogResult=DialogResult.Cancel};
+            form.Controls.AddRange(new Control[]{label,format,info,ok,cancel});form.AcceptButton=ok;form.CancelButton=cancel;
+            if(form.ShowDialog()!=DialogResult.OK)return false;
+            settings.RawExtension=format.SelectedIndex==0?".tif":format.SelectedIndex==1?".png":".jpg";return true;
+        }
     }
 
     static void OrientarFotoEdicao(Image img)
@@ -882,6 +956,7 @@ class Program
 
     internal static Bitmap SakiPhotoThumbnail(string path, int maxSide)
     {
+        if(SakiRaw.IsRaw(path))return SakiRaw.Decode(path,maxSide).Bitmap8();
         using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
         using (Image source = LerImagemConversao(stream))
         {
@@ -934,6 +1009,7 @@ class Program
         string backendDetail = "";
         List<string> errors = new List<string>();
         SakiPhotoEngine engine = new SakiPhotoEngine(settings);
+        SakiRawEngine rawEngine = arquivos.Exists(SakiRaw.IsRaw)?new SakiRawEngine(settings):null;
         ExecutarComProgresso("SAKI | Absolute CINEMA!", arquivos.Count, delegate(Action<int, string> report) {
             int done = 0;
             foreach (string file in arquivos)
@@ -943,6 +1019,14 @@ class Program
                     report(done, "Editing: " + Path.GetFileName(file));
                     string path = Path.GetFullPath(file), folder = Path.GetDirectoryName(path);
                     string extension = Path.GetExtension(path).ToLowerInvariant();
+                    if(SakiRaw.IsRaw(path)){
+                        extension=settings.RawExtension;
+                        SakiRawFrame frame=SakiRaw.Decode(path);rawEngine.Render(frame,path);
+                        if(extension==".jpg")using(Bitmap edited=frame.Bitmap8())GravarFotoEditada(edited,folder,ImageFormat.Jpeg,ref temp);
+                        else SakiRawOutput.Save(frame,folder,extension,ref temp);
+                        MoverConversaoSemSobrescrever(temp,Path.Combine(folder,Path.GetFileNameWithoutExtension(path)+"_edited"+extension));
+                        temp=null;saved++;backendDetail="RAW Float32 / CPU multicore";continue;
+                    }
                     ImageFormat format;
                     switch (extension) {
                         case ".jpg": case ".jpeg": case ".jfif": format = ImageFormat.Jpeg; break;
@@ -964,7 +1048,7 @@ class Program
                     if(engine.Backend=="GPU")gpuSaved++;
                     backendDetail=engine.BackendDetail??"";
                 } catch (Exception ex) { errors.Add(file + "\r\n" + ex.GetType().Name + ": " + ex.Message); }
-                finally { LimparTemporario(temp, errors); report(++done, "Processed: " + Path.GetFileName(file) + " [" + (engine.Backend??"CPU") + "]"); }
+                finally { LimparTemporario(temp, errors); report(++done, "Processed: " + Path.GetFileName(file) + " [" + (SakiRaw.IsRaw(file)?"RAW Float32 CPU":engine.Backend??"CPU") + "]"); }
             }
         });
         MostrarRelatorioLote("SAKI | Absolute CINEMA!", "Edited: " + saved + " / " + arquivos.Count +
@@ -2674,6 +2758,7 @@ class Program
         List<string> falhas = new List<string>();
         foreach (string ext in extensoes)
             RemoverChaveRegistro(string.Format(baseMenuPath, ext), falhas);
+        foreach(string ext in SakiRaw.Extensions)RemoverChaveRegistro(string.Format(baseMenuPath,ext),falhas);
 
         try
         {
@@ -3371,6 +3456,8 @@ sealed class SakiPhotoSettings
     internal Dictionary<string,SakiColorRecipe> Colorizations;
     internal SakiPhotoSettings Copy() { return (SakiPhotoSettings)MemberwiseClone(); }
     internal byte[][] Curves;
+    internal float[][] FloatCurves;
+    internal string RawExtension=".tif";
 }
 
 // A monotone cubic (shape-preserving) curve per channel. Fixed x endpoints, movable y endpoints.
@@ -3399,7 +3486,18 @@ sealed class SakiPhotoCurve : Control
         for (int c = 0; c < 4; c++) tables[c] = BuildTable(points[c]);
         return tables;
     }
+    internal float[][] SnapshotFloat()
+    {
+        float[][] tables=new float[4][];for(int c=0;c<4;c++)tables[c]=BuildFloatTable(points[c],4097);return tables;
+    }
     static byte[] BuildTable(List<PointF> p)
+    {
+        double[] values=BuildCurve(p,256);byte[] result=new byte[256];
+        for(int i=0;i<256;i++)result[i]=(byte)Math.Max(0,Math.Min(255,(int)Math.Round(values[i]*255)));return result;
+    }
+    static float[] BuildFloatTable(List<PointF> p,int count)
+    {double[] values=BuildCurve(p,count);float[] table=new float[count];for(int i=0;i<count;i++)table[i]=SakiRawFrame.Clip(values[i]);return table;}
+    static double[] BuildCurve(List<PointF> p,int count)
     {
         int n = p.Count; double[] slopes = new double[n - 1], tangent = new double[n];
         for (int i = 0; i < n - 1; i++) slopes[i] = (p[i+1].Y-p[i].Y)/(p[i+1].X-p[i].X);
@@ -3419,14 +3517,14 @@ sealed class SakiPhotoCurve : Control
             double a = tangent[i]/d, b = tangent[i+1]/d, len = a*a+b*b;
             if (len > 9) { double scale = 3/Math.Sqrt(len); tangent[i] = scale*a*d; tangent[i+1] = scale*b*d; }
         }
-        byte[] result = new byte[256]; int j = 0;
-        for (int i = 0; i < 256; i++) {
-            double x = i/255.0;
+        double[] result = new double[count]; int j = 0;
+        for (int i = 0; i < count; i++) {
+            double x = i/(double)(count-1);
             while (j < n-2 && x > p[j+1].X) j++;
             double h = p[j+1].X-p[j].X, t = (x-p[j].X)/h, t2 = t*t, t3 = t2*t;
             double y = (2*t3-3*t2+1)*p[j].Y+(t3-2*t2+t)*h*tangent[j]+
                 (-2*t3+3*t2)*p[j+1].Y+(t3-t2)*h*tangent[j+1];
-            result[i] = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(y*255)));
+            result[i] = y;
         }
         return result;
     }
@@ -3579,6 +3677,8 @@ sealed class SakiPhotoEngine
             return output;
         } catch { output.Dispose(); throw; }
     }
+    internal Bitmap RenderRawPreview(SakiRawFrame source,string path)
+    {var copy=source.Copy();new SakiRawEngine(detailSettings).Render(copy,path);return copy.Bitmap8();}
     bool ApplyColorization(Bitmap output,string path)
     {
         SakiColorRecipe recipe;
@@ -4210,6 +4310,7 @@ sealed class SakiPhotoEditorForm : Form
 {
     readonly List<string> paths;
     readonly Bitmap[] originals = new Bitmap[9];
+    readonly SakiRawFrame[] rawOriginals=new SakiRawFrame[9];
     readonly PictureBox[] views = new PictureBox[9];
     readonly Label[] captions = new Label[9];
     readonly ToolTip tips = new ToolTip();
@@ -4269,7 +4370,7 @@ sealed class SakiPhotoEditorForm : Form
     internal SakiPhotoEditorForm(List<string> files)
     {
         paths = new List<string>(files);
-        Text="SAKI | Absolute CINEMA! - "+paths.Count+" images";
+        Text="SAKI | Absolute CINEMA! - "+paths.Count+" images"+(paths.Exists(SakiRaw.IsRaw)?" | RAW Float32 (CPU)":"");
         StartPosition=FormStartPosition.CenterScreen; BackColor=Color.White;
         Font=new Font("Segoe UI",9f); AutoScaleMode=AutoScaleMode.Font;
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -4463,7 +4564,7 @@ sealed class SakiPhotoEditorForm : Form
     SakiPhotoSettings Snapshot()
     {
         return new SakiPhotoSettings { Colorizations=new Dictionary<string,SakiColorRecipe>(colorizations,StringComparer.OrdinalIgnoreCase),Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
-            Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=curve.Snapshot(),
+            Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=curve.Snapshot(),FloatCurves=paths.Exists(SakiRaw.IsRaw)?curve.SnapshotFloat():null,
             Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,Clarity=clarity.Value,Dehaze=dehaze.Value,NoiseReduction=noiseReduction.Value,
             Grain=photogramGrain,Vignette=photogramVignette,Bloom=photogramBloom,FilmIso=filmIso,GrainSize=grainSize,GrainRoughness=grainRoughness,Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
     }
@@ -4488,7 +4589,7 @@ sealed class SakiPhotoEditorForm : Form
     void ClearTile(int i)
     {
         Image old=views[i].Image; views[i].Image=null; if(old!=null)old.Dispose();
-        if(originals[i]!=null){originals[i].Dispose();originals[i]=null;}
+        if(originals[i]!=null){originals[i].Dispose();originals[i]=null;}rawOriginals[i]=null;
     }
     void LoadPage(int preferredTile=-1)
     {
@@ -4500,7 +4601,11 @@ sealed class SakiPhotoEditorForm : Form
                 ClearTile(i);int k=page*9+i;captions[i].Text="";tips.SetToolTip(views[i],"");tips.SetToolTip(captions[i],"");
                 if(k>=paths.Count)continue;
                 string path=paths[k];captions[i].Text=Path.GetFileName(path);tips.SetToolTip(views[i],path);tips.SetToolTip(captions[i],path);
-                try { originals[i]=thumbCache.Get(ImageKey(path)+"|"+maxSide,delegate {return Program.SakiPhotoThumbnail(path,maxSide);});if(activeTile<0)activeTile=i; }
+                try {
+                    if(SakiRaw.IsRaw(path)){rawOriginals[i]=SakiRaw.Decode(path,maxSide);originals[i]=rawOriginals[i].Bitmap8();}
+                    else originals[i]=thumbCache.Get(ImageKey(path)+"|"+maxSide,delegate {return Program.SakiPhotoThumbnail(path,maxSide);});
+                    if(activeTile<0)activeTile=i;
+                }
                 catch(Exception ex){captions[i].Text="[!] "+Path.GetFileName(path);tips.SetToolTip(views[i],ex.Message);tips.SetToolTip(captions[i],ex.Message);}
             }
             if(preferredTile>=0&&preferredTile<9)activeTile=preferredTile;
@@ -4518,22 +4623,32 @@ sealed class SakiPhotoEditorForm : Form
     {
         for(int i=0;i<9;i++) {captions[i].BackColor=i==activeTile?Color.FromArgb(244,222,231):Color.White;captions[i].ForeColor=i==activeTile?Color.FromArgb(112,26,58):Color.DimGray;}
         colorize.Enabled=activeTile>=0&&originals[activeTile]!=null;
+        if(activeTile>=0&&rawOriginals[activeTile]!=null){gpu.Text="RAW: CPU";tips.SetToolTip(gpu,"RAW uses Float32 CPU multicore; OpenCL is available for conventional images.");}
+        else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";tips.SetToolTip(gpu,"Use OpenCL GPU when available; uncheck for CPU multicore only.");}
         colorize.Text=colorize.Enabled&&colorizations.ContainsKey(paths[page*9+activeTile])?"Edit Colorization":"Smart Colorization";
         selectionLabel.Text=activeTile<0?"No preview available on this page.":originals[activeTile]==null?"Selected photo could not be decoded.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click to select; double-click photo to enlarge.";
     }
     void RenderPreviews()
     {
         if(closed)return;
-        SakiPhotoEngine engine=before.Checked?null:new SakiPhotoEngine(Snapshot());
+        SakiPhotoSettings settings=before.Checked?null:Snapshot();
+        SakiPhotoEngine engine=settings==null?null:new SakiPhotoEngine(settings);
+        SakiRawEngine rawEngine=settings!=null&&paths.Exists(SakiRaw.IsRaw)?new SakiRawEngine(settings):null;
         for(int i=0;i<9;i++) {
             if(originals[i]==null)continue;
-            try { Bitmap result=engine==null?new Bitmap(originals[i]):engine.Render(originals[i],paths[page*9+i]); Image old=views[i].Image;views[i].Image=result;if(old!=null)old.Dispose(); }
+            try {
+                Bitmap result;
+                if(rawEngine!=null&&rawOriginals[i]!=null){SakiRawFrame frame=rawOriginals[i].Copy();rawEngine.Render(frame,paths[page*9+i]);result=frame.Bitmap8();}
+                else result=engine==null?new Bitmap(originals[i]):engine.Render(originals[i],paths[page*9+i]);
+                Image old=views[i].Image;views[i].Image=result;if(old!=null)old.Dispose();
+            }
             catch(Exception ex) { tips.SetToolTip(views[i],ex.Message);selectionLabel.Text="Preview error: "+ex.Message; }
         }
         if(engine!=null&&engine.Backend!=null){
             gpu.Text=gpu.Checked?(engine.Backend=="GPU"?"GPU active":"GPU (Auto)"):"CPU only";
             tips.SetToolTip(gpu,engine.BackendDetail+". Small previews may use CPU; uncheck to disable GPU.");
         } else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";}
+        if(activeTile>=0&&rawOriginals[activeTile]!=null){gpu.Text="RAW: CPU";tips.SetToolTip(gpu,"RAW uses Float32 CPU multicore; OpenCL remains available for conventional images.");}
         RefreshLargePreview();
     }
     void OpenColorizer()
@@ -4715,9 +4830,17 @@ sealed class SakiPhotoLargePreview : Form
         if(finished||worker.IsBusy||k<0||k>=paths.Count)return;
         using(Bitmap cached=cache.TryGet(Key(k)))if(cached==null)Request(k);
     }
+    string rawPreviewKey;
+    SakiRawFrame rawPreviewFrame;
     void RenderImage(object sender,System.ComponentModel.DoWorkEventArgs e)
     {
         PreviewRequest request=(PreviewRequest)e.Argument;
+        if(SakiRaw.IsRaw(request.Path)){
+            string key=request.Path+"|"+File.GetLastWriteTimeUtc(request.Path).Ticks+"|"+maxSide;
+            if(rawPreviewFrame==null||key!=rawPreviewKey){rawPreviewFrame=SakiRaw.Decode(request.Path,maxSide);rawPreviewKey=key;}
+            request.Rendered=request.Engine==null?rawPreviewFrame.Bitmap8():request.Engine.RenderRawPreview(rawPreviewFrame,request.Path);return;
+        }
+        rawPreviewFrame=null;rawPreviewKey=null;
         using(Bitmap source=Program.SakiPhotoThumbnail(request.Path,maxSide))
             request.Rendered=request.Engine==null?new Bitmap(source):request.Engine.Render(source,request.Path);
     }
@@ -4971,10 +5094,11 @@ sealed class SakiCube
     internal readonly string Name;
     internal long MemoryBytes {get{return (long)data.Length*4;}}
     readonly int size; readonly bool is3D; readonly float[] data;
+    readonly double[] domainMin,domainMax;
     readonly int[][] low = new int[3][]; readonly float[][] fraction = new float[3][];
     SakiCube(string name,int n,bool three,float[] values,double[] min,double[] max)
     {
-        Name=name;size=n;is3D=three;data=values;
+        Name=name;size=n;is3D=three;data=values;domainMin=(double[])min.Clone();domainMax=(double[])max.Clone();
         for(int c=0;c<3;c++) {
             low[c]=new int[256];fraction[c]=new float[256];
             for(int i=0;i<256;i++) {
@@ -5041,11 +5165,22 @@ sealed class SakiCube
         int strideG=size*3,strideB=size*strideG,at=ib*strideB+ig*strideG+ir*3;
         r=Channel(at,strideG,strideB,tr,tg,tb);g=Channel(at+1,strideG,strideB,tr,tg,tb);b=Channel(at+2,strideG,strideB,tr,tg,tb);
     }
-    int Channel(int i,int sg,int sb,float r,float g,float b)
+    float Position(int c,float value)
+    {return (float)(Math.Max(0,Math.Min(1,(value-domainMin[c])/(domainMax[c]-domainMin[c])))*(size-1));}
+    internal void ApplyFloat(ref float r,ref float g,ref float b)
+    {
+        float x=Position(0,r),y=Position(1,g),z=Position(2,b);int ir=Math.Min(size-2,(int)x),ig=Math.Min(size-2,(int)y),ib=Math.Min(size-2,(int)z);
+        float tr=x-ir,tg=y-ig,tb=z-ib;
+        if(!is3D){r=SakiRawFrame.Clip(Mix(data[ir*3],data[(ir+1)*3],tr));g=SakiRawFrame.Clip(Mix(data[ig*3+1],data[(ig+1)*3+1],tg));b=SakiRawFrame.Clip(Mix(data[ib*3+2],data[(ib+1)*3+2],tb));return;}
+        int sg=size*3,sb=sg*size,i=ib*sb+ig*sg+ir*3;
+        r=SakiRawFrame.Clip(ChannelFloat(i,sg,sb,tr,tg,tb));g=SakiRawFrame.Clip(ChannelFloat(i+1,sg,sb,tr,tg,tb));b=SakiRawFrame.Clip(ChannelFloat(i+2,sg,sb,tr,tg,tb));
+    }
+    int Channel(int i,int sg,int sb,float r,float g,float b){return Byte(ChannelFloat(i,sg,sb,r,g,b));}
+    float ChannelFloat(int i,int sg,int sb,float r,float g,float b)
     {
         float lo=Mix(Mix(data[i],data[i+3],r),Mix(data[i+sg],data[i+sg+3],r),g);
         int j=i+sb;float hi=Mix(Mix(data[j],data[j+3],r),Mix(data[j+sg],data[j+sg+3],r),g);
-        return Byte(Mix(lo,hi,b));
+        return Mix(lo,hi,b);
     }
     public override string ToString(){return Name;}
 }
@@ -5088,6 +5223,22 @@ sealed class SakiHue
         } else {l=Adjust(l,light[0]/100.0);}
         double q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
         r=(int)Math.Round(Clamp(Channel(p,q,h+1.0/3))*255);g=(int)Math.Round(Clamp(Channel(p,q,h))*255);b=(int)Math.Round(Clamp(Channel(p,q,h-1.0/3))*255);
+    }
+    internal void ApplyFloat(ref float r,ref float g,ref float b)
+    {
+        if(!active)return;
+        double rr=r,gg=g,bb=b,max=Math.Max(rr,Math.Max(gg,bb)),min=Math.Min(rr,Math.Min(gg,bb)),d=max-min,l=(max+min)*.5;
+        double h=0,s=0;
+        if(d>0) {s=d/(1-Math.Abs(2*l-1));h=Wrap((max==rr?(gg-bb)/d:max==gg?(bb-rr)/d+2:(rr-gg)/d+4)/6);}
+        int i=1,j=1;double t=0;
+        if(d>0) {
+            double pos=h*6;int a=Math.Min(5,(int)Math.Floor(pos));double f=pos-a;
+            i=a+1;j=(a+1)%6+1;double width=overlap/100.0;
+            t=width==0?(f<.5?0:1):Clamp((f-(.5-width*.5))/width);
+            h=Wrap(h+Blend(hue,i,j,t)/360.0);s=Adjust(s,Math.Max(-1,Math.Min(1,Blend(sat,i,j,t)/100.0)));l=Adjust(l,Math.Max(-1,Math.Min(1,Blend(light,i,j,t)/100.0)));
+        } else {l=Adjust(l,light[0]/100.0);}
+        double q=l<.5?l*(1+s):l+s-l*s,p=2*l-q;
+        r=(float)Clamp(Channel(p,q,h+1.0/3));g=(float)Clamp(Channel(p,q,h));b=(float)Clamp(Channel(p,q,h-1.0/3));
     }
 }
 
@@ -5921,6 +6072,19 @@ sealed class SakiColorRecipe
     }
     internal void Apply(Bitmap image)
     {Validate();SakiColorRender.FullResolution(image,Grid,Intensity,null);}
+    static float Room(float l,float c){return c>0?(1-l)/c:c<0?-l/c:1;}
+    internal void ApplyRaw(SakiRawFrame frame)
+    {
+        Validate();System.Threading.Tasks.Parallel.For(0,frame.Height,SakiRawEngine.Options(),delegate(int y){
+            for(int x=0;x<frame.Width;x++){
+                int i=(y*frame.Width+x)*3;float l=frame.LumaAt(i),r=0,b=0;
+                if(Grid!=null&&Intensity!=0)Grid.Sample((x+.5f)/frame.Width,(y+.5f)/frame.Height,l*255,out r,out b);
+                r*=Intensity/25500f;b*=Intensity/25500f;float g=-(.2126f*r+.0722f*b)/.7152f;
+                float scale=Math.Min(1,Math.Min(Room(l,r),Math.Min(Room(l,g),Room(l,b))));
+                frame.Pixels[i]=SakiRawFrame.Clip(l+r*scale);frame.Pixels[i+1]=SakiRawFrame.Clip(l+g*scale);frame.Pixels[i+2]=SakiRawFrame.Clip(l+b*scale);
+            }
+        });
+    }
 }
 
 sealed class SakiColorPlane
@@ -6554,4 +6718,391 @@ sealed class SakiColorizeForm : Form
     }
     protected override void Dispose(bool disposing)
     {if(disposing){worker.Dispose();if(pendingPreview!=null)pendingPreview.Dispose();base.Dispose(disposing);gray.Dispose();return;}base.Dispose(disposing);}
+}
+
+
+// RAW support uses the stable LibRaw C API; no marshaling of libraw_data_t.
+// The sensor is developed into linear sRGB 16-bit RGB, then converted to a
+// floating point sRGB working buffer. Only display/JPEG quantizes to 8 bits.
+static class SakiRaw
+{
+    internal static readonly string[] Extensions={"cr2","cr3","crw","nef","nrw","arw","sr2","srf","raf","rw2","raw","orf","pef","ptx","dng","3fr","fff","iiq","rwl","x3f","srw","kdc","dcr","mrw","erf"};
+    static readonly HashSet<string> extensions=new HashSet<string>(Extensions,StringComparer.OrdinalIgnoreCase);
+    const string Dll="libraw.dll";
+    static readonly object gate=new object();
+    static IntPtr library;
+    static readonly float[] srgb=BuildTransfer();
+    internal static bool IsRaw(string path){return extensions.Contains(Path.GetExtension(path).TrimStart('.'));}
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    static extern IntPtr LoadLibraryExW(string file,IntPtr reserved,uint flags);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr libraw_init(uint flags);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_close(IntPtr raw);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl,CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int libraw_open_wfile(IntPtr raw,string path);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern int libraw_unpack(IntPtr raw);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern int libraw_dcraw_process(IntPtr raw);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr libraw_dcraw_make_mem_image(IntPtr raw,out int error);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_dcraw_clear_mem(IntPtr image);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern IntPtr libraw_strerror(int error);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_output_bps(IntPtr raw,int value);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_output_color(IntPtr raw,int value);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_no_auto_bright(IntPtr raw,int value);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_gamma(IntPtr raw,int index,float value);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_highlight(IntPtr raw,int value);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern float libraw_get_cam_mul(IntPtr raw,int index);
+    [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] static extern void libraw_set_user_mul(IntPtr raw,int index,float value);
+    static void EnsureLibrary()
+    {
+        lock(gate){
+            if(library!=IntPtr.Zero)return;
+            if(IntPtr.Size!=8)throw new NotSupportedException("RAW requires the x64 build of SAKI.");
+            string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,Dll);
+            if(!File.Exists(path))throw new FileNotFoundException("RAW requires libraw.dll (x64) next to SAKI.exe.",path);
+            library=LoadLibraryExW(path,IntPtr.Zero,0x00001100); // DLL directory + safe default directories
+            if(library==IntPtr.Zero)throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Cannot load libraw.dll x64 or one of its dependencies.");
+        }
+    }
+    static void Check(int error,string stage)
+    {if(error!=0)throw new InvalidDataException("LibRaw "+stage+": "+Marshal.PtrToStringAnsi(libraw_strerror(error))+" ("+error+")");}
+    static void Configure(IntPtr raw)
+    {
+        libraw_set_output_bps(raw,16);libraw_set_output_color(raw,1); // sRGB primaries
+        libraw_set_gamma(raw,0,1f);libraw_set_gamma(raw,1,1f); // linear
+        libraw_set_no_auto_bright(raw,1);libraw_set_highlight(raw,2); // blend highlights
+        float[] mul=new float[4];bool valid=true;
+        for(int i=0;i<4;i++){mul[i]=libraw_get_cam_mul(raw,i);if(i<3&&(mul[i]<=0||float.IsNaN(mul[i])||float.IsInfinity(mul[i])))valid=false;}
+        if(valid){if(mul[3]<=0||float.IsNaN(mul[3])||float.IsInfinity(mul[3]))mul[3]=mul[1];for(int i=0;i<4;i++)libraw_set_user_mul(raw,i,mul[i]);}
+    }
+    internal static SakiRawFrame Decode(string path,int maxSide=0)
+    {
+        EnsureLibrary();IntPtr raw=IntPtr.Zero,image=IntPtr.Zero;
+        try {
+            raw=libraw_init(0);if(raw==IntPtr.Zero)throw new OutOfMemoryException("LibRaw initialization failed.");
+            Check(libraw_open_wfile(raw,Path.GetFullPath(path)),"open");
+            Check(libraw_unpack(raw),"unpack");Configure(raw);
+            Check(libraw_dcraw_process(raw),"develop");int error;
+            image=libraw_dcraw_make_mem_image(raw,out error);Check(error,"memory image");
+            if(image==IntPtr.Zero)throw new InvalidDataException("LibRaw returned no image.");
+            return ReadFrame(image,maxSide);
+        } catch(EntryPointNotFoundException ex){throw new NotSupportedException("Incompatible LibRaw C API. Use a recent official x64 build.",ex);}
+        finally {try{if(image!=IntPtr.Zero)libraw_dcraw_clear_mem(image);}finally{if(raw!=IntPtr.Zero)libraw_close(raw);}}
+    }
+    static SakiRawFrame ReadFrame(IntPtr image,int maxSide)
+    {
+        // libraw_processed_image_t: enum, height, width, colors, bits, data_size, data[1].
+        int h=(ushort)Marshal.ReadInt16(image,4),w=(ushort)Marshal.ReadInt16(image,6);
+        int colors=(ushort)Marshal.ReadInt16(image,8),bits=(ushort)Marshal.ReadInt16(image,10);
+        long bytes=(uint)Marshal.ReadInt32(image,12),expected=(long)w*h*colors*2;
+        if(Marshal.ReadInt32(image)!=2||w<1||h<1||colors!=3||bits!=16||bytes<expected||expected>int.MaxValue-16)
+            throw new InvalidDataException("LibRaw did not return a supported 16-bit RGB bitmap.");
+        double scale=maxSide<=0?1:Math.Min(1.0,maxSide/(double)Math.Max(w,h));
+        int dw=Math.Max(1,(int)Math.Round(w*scale)),dh=Math.Max(1,(int)Math.Round(h*scale));
+        if((long)dw*dh>100000000)throw new NotSupportedException("RAW exceeds the 100 MP memory safety limit.");
+        var frame=new SakiRawFrame(dw,dh);short[] row=new short[checked(w*3)];
+        for(int y=0;y<dh;y++){
+            int sy=Math.Min(h-1,(int)((y+.5)*h/dh));
+            Marshal.Copy(IntPtr.Add(image,checked(16+sy*w*6)),row,0,row.Length);
+            for(int x=0;x<dw;x++){
+                int sx=Math.Min(w-1,(int)((x+.5)*w/dw))*3,i=(y*dw+x)*3;
+                for(int c=0;c<3;c++)frame.Pixels[i+c]=srgb[(ushort)row[sx+c]];
+            }
+        }
+        return frame;
+    }
+    static float[] BuildTransfer()
+    {float[] table=new float[65536];for(int i=0;i<table.Length;i++){double v=i/65535.0;table[i]=(float)(v<=.0031308?12.92*v:1.055*Math.Pow(v,1/2.4)-.055);}return table;}
+}
+
+sealed class SakiRawFrame
+{
+    internal readonly int Width,Height;
+    internal readonly float[] Pixels;
+    internal SakiRawFrame(int w,int h){Width=w;Height=h;Pixels=new float[checked(w*h*3)];}
+    internal SakiRawFrame Copy(){var result=new SakiRawFrame(Width,Height);Array.Copy(Pixels,result.Pixels,Pixels.Length);return result;}
+    internal static float Clip(double v){return (float)Math.Max(0,Math.Min(1,v));}
+    internal static byte Byte(float v){return (byte)Math.Round(Clip(v)*255);}
+    internal static ushort Word(float v){return (ushort)Math.Round(Clip(v)*65535);}
+    internal static float Luma(float r,float g,float b){return .2126f*r+.7152f*g+.0722f*b;}
+    internal float LumaAt(int i){return Luma(Pixels[i],Pixels[i+1],Pixels[i+2]);}
+    internal int Index(int x,int y){return (Math.Max(0,Math.Min(Height-1,y))*Width+Math.Max(0,Math.Min(Width-1,x)))*3;}
+    internal Bitmap Bitmap8()
+    {
+        Bitmap bmp=new Bitmap(Width,Height,PixelFormat.Format32bppArgb);
+        try {
+            BitmapData data=bmp.LockBits(new Rectangle(0,0,Width,Height),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+            try {
+                byte[] row=new byte[Width*4];
+                for(int y=0;y<Height;y++){
+                    for(int x=0;x<Width;x++){int i=(y*Width+x)*3,j=x*4;row[j]=Byte(Pixels[i+2]);row[j+1]=Byte(Pixels[i+1]);row[j+2]=Byte(Pixels[i]);row[j+3]=255;}
+                    Marshal.Copy(row,0,IntPtr.Add(data.Scan0,checked(y*data.Stride)),row.Length);
+                }
+            }finally{bmp.UnlockBits(data);}
+            return bmp;
+        }catch{bmp.Dispose();throw;}
+    }
+}
+
+// High precision implementation of the existing Cinema controls. All image
+// buffers are float, and interpolated tables are not quantized to bytes.
+sealed class SakiRawEngine
+{
+    readonly SakiPhotoSettings s;readonly SakiHue hue;
+    readonly float[][] preset=new float[3][],manual=new float[3][];
+    const int N=4096;
+    internal SakiRawEngine(SakiPhotoSettings settings)
+    {
+        s=settings;hue=new SakiHue(s);
+        double ev=Math.Pow(2,s.Exposure),contrast=Math.Pow(2,s.Contrast/50.0);
+        for(int c=0;c<3;c++){
+            preset[c]=new float[N+1];manual[c]=new float[N+1];
+            for(int i=0;i<=N;i++){
+                double x=i/(double)N;
+                preset[c][i]=PresetValue(c,x,s.Preset);
+                manual[c][i]=ManualValue(c,x,ev,contrast);
+            }
+        }
+    }
+    static float Clip(double v){return SakiRawFrame.Clip(v);}
+    static float Exposure(double v,double ev)
+    {
+        if(ev==1)return Clip(v);
+        double linear=v<=.04045?v/12.92:Math.Pow((v+.055)/1.055,2.4);
+        linear*=ev;return Clip(linear<=.0031308?12.92*linear:1.055*Math.Pow(linear,1/2.4)-.055);
+    }
+    static float PresetValue(int c,double x,SakiPhotoPreset p)
+    {
+        if(p==null)return (float)x;
+        double y=Exposure(x,Math.Pow(2,p.Exposure));y=Clip((y-.5)*(1+p.Contrast)+.5);
+        y=Clip(y+p.Curve*(2*y-1)*4*y*(1-y));y=p.Fade+(1-p.Fade)*y;
+        double mid=4*y*(1-y),split=p.Split*(2*y-1)*mid;
+        y+=c==0?p.Warmth*mid+split+p.Tint*mid*.45:c==1?-p.Tint*mid-split*.35:-p.Warmth*mid-split+p.Tint*mid*.45;
+        return Clip(y);
+    }
+    float ManualValue(int c,double x,double ev,double contrast)
+    {
+        double y=Clip(x+s.Temperature/100.0*.19*(c==0?1:c==1?.12:-1)*4*x*(1-x));
+        y=Exposure(y,ev);y=Clip(y+s.Brightness/200.0);y=Clip((y-.5)*contrast+.5);
+        y=Math.Pow(Clip((y*255-s.Black)/(s.White-s.Black)),1/s.Gamma);
+        if(s.FloatCurves!=null){y=Lookup(s.FloatCurves[0],(float)y);y=Lookup(s.FloatCurves[c+1],(float)y);}
+        return Clip(y);
+    }
+    static float Lookup(float[] table,float x)
+    {float p=Clip(x)*(table.Length-1);int i=Math.Min(table.Length-2,(int)p);return table[i]+(table[i+1]-table[i])*(p-i);}
+    static void Sat(float[] rgb,double scale)
+    {
+        if(scale==1)return;
+        float l=SakiRawFrame.Luma(rgb[0],rgb[1],rgb[2]);for(int c=0;c<3;c++)rgb[c]=Clip(l+(rgb[c]-l)*scale);
+    }
+    static double Edge(int x,int y,SakiRawFrame frame)
+    {double dx=2.0*(x+.5)/frame.Width-1,dy=2.0*(y+.5)/frame.Height-1;return Math.Min(1,(dx*dx+dy*dy)*.5);}
+    static double Hash(int x,int y)
+    {uint v=unchecked((uint)x*374761393u+(uint)y*668265263u+1274126177u);v=unchecked((v^(v>>13))*1274126177u);v^=v>>16;return (v&65535)/32767.5-1;}
+    internal static System.Threading.Tasks.ParallelOptions Options()
+    {return new System.Threading.Tasks.ParallelOptions{MaxDegreeOfParallelism=Math.Max(1,Math.Min(8,Environment.ProcessorCount-1))};}
+    internal void Render(SakiRawFrame frame,string path)
+    {
+        SakiColorRecipe recipe;
+        if(s.Colorizations!=null&&path!=null&&s.Colorizations.TryGetValue(path,out recipe))recipe.ApplyRaw(frame);
+        System.Threading.Tasks.Parallel.For(0,frame.Height,Options(),delegate(int y){RenderRow(frame,y);});
+        if(s.NoiseReduction!=0)Denoise(frame);
+        if(s.Hdr!=0||s.Sharpness!=0||s.Clarity!=0||s.Dehaze!=0)Detail(frame);
+        if(s.Grain!=0||s.Vignette!=0||s.Bloom!=0)Film(frame);
+    }
+    void RenderRow(SakiRawFrame frame,int y)
+    {
+        float[] rgb=new float[3],look=new float[3];
+        for(int x=0;x<frame.Width;x++){
+            int i=(y*frame.Width+x)*3;for(int c=0;c<3;c++)rgb[c]=frame.Pixels[i+c];
+            if(s.Strength!=0&&(s.Preset!=null||s.Lut!=null)){
+                for(int c=0;c<3;c++)look[c]=Lookup(preset[c],rgb[c]);
+                if(s.Preset!=null)Sat(look,1+s.Preset.Saturation);
+                if(s.Lut!=null)s.Lut.ApplyFloat(ref look[0],ref look[1],ref look[2]);
+                if(s.Preset!=null&&(s.Preset.Grain!=0||s.Preset.Vignette!=0)){
+                    double shade=1-s.Preset.Vignette*Edge(x,y,frame),noise=s.Preset.Grain*Hash(x,y);
+                    for(int c=0;c<3;c++)look[c]=Clip(look[c]*shade+noise);
+                }
+                for(int c=0;c<3;c++)rgb[c]=Clip(rgb[c]+(look[c]-rgb[c])*s.Strength);
+            }
+            for(int c=0;c<3;c++)rgb[c]=Lookup(manual[c],rgb[c]);
+            Sat(rgb,1+s.Saturation/100.0);hue.ApplyFloat(ref rgb[0],ref rgb[1],ref rgb[2]);
+            Advanced(rgb);
+            for(int c=0;c<3;c++)frame.Pixels[i+c]=rgb[c];
+        }
+    }
+    void Advanced(float[] rgb)
+    {
+        if(s.Highlights!=0||s.Shadows!=0){
+            double x=SakiRawFrame.Luma(rgb[0],rgb[1],rgb[2]),a=1-x;
+            double shift=.32*6.75*(s.Shadows*x*a*a*a+s.Highlights*x*x*x*a)/100;
+            for(int c=0;c<3;c++)rgb[c]=Clip(rgb[c]+shift);
+        }
+        if(s.Vibrance!=0){double range=Math.Max(rgb[0],Math.Max(rgb[1],rgb[2]))-Math.Min(rgb[0],Math.Min(rgb[1],rgb[2]));Sat(rgb,1+.75*s.Vibrance/100*(s.Vibrance>0?1-range:1));}
+    }
+    void Denoise(SakiRawFrame frame)
+    {
+        SakiRawFrame src=frame.Copy();double amount=s.NoiseReduction/100.0,sigma=(12+42*amount)/255;
+        System.Threading.Tasks.Parallel.For(0,frame.Height,Options(),delegate(int y){
+            double[] sum=new double[3];
+            for(int x=0;x<frame.Width;x++){
+                int i=src.Index(x,y);double weight=4;for(int c=0;c<3;c++)sum[c]=4*src.Pixels[i+c];
+                for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++){
+                    if(ox==0&&oy==0)continue;int k=src.Index(x+ox,y+oy);
+                    double d=0;for(int c=0;c<3;c++)d+=Math.Abs(src.Pixels[i+c]-src.Pixels[k+c]);
+                    double w=Math.Exp(-.5*d*d/(sigma*sigma))*(Math.Abs(ox)+Math.Abs(oy)==1?2:1);
+                    weight+=w;for(int c=0;c<3;c++)sum[c]+=w*src.Pixels[k+c];
+                }
+                for(int c=0;c<3;c++)frame.Pixels[i+c]=Clip(src.Pixels[i+c]+(sum[c]/weight-src.Pixels[i+c])*amount);
+            }
+        });
+    }
+    void Detail(SakiRawFrame frame)
+    {
+        // A single-channel immutable luminance buffer avoids another full RGB copy.
+        float[] lum=new float[frame.Width*frame.Height];for(int i=0;i<lum.Length;i++)lum[i]=frame.LumaAt(i*3);
+        SakiRawLocalTone local=new SakiRawLocalTone(frame,lum,false);
+        System.Threading.Tasks.Parallel.For(0,frame.Height,Options(),delegate(int y){
+            for(int x=0;x<frame.Width;x++){
+                int i=(y*frame.Width+x)*3;double v=lum[i/3],tone=local.At(x,y,frame),d=v-tone;
+                double shift=s.Hdr/100.0*((.5-tone)*.36+d*.50)*4*v*(1-v)+s.Clarity/100.0*d*.90;
+                shift+=s.Dehaze/100.0*(-Math.Min(42/255.0,tone*.18)*(1-v)+d*.65);
+                if(s.Sharpness>0){double blur=0;for(int oy=-1;oy<=1;oy++)for(int ox=-1;ox<=1;ox++)blur+=lum[frame.Index(x+ox,y+oy)/3]*(ox==0?2:1)*(oy==0?2:1);shift+=s.Sharpness/100.0*1.3*(v-blur/16);}
+                shift=Math.Max(-64/255.0,Math.Min(64/255.0,shift));for(int c=0;c<3;c++)frame.Pixels[i+c]=Clip(frame.Pixels[i+c]+shift);
+            }
+        });
+    }
+    void Film(SakiRawFrame frame)
+    {
+        SakiRawLocalTone glow=null;
+        if(s.Bloom>0){float[] lum=new float[frame.Width*frame.Height];for(int i=0;i<lum.Length;i++)lum[i]=frame.LumaAt(i*3);glow=new SakiRawLocalTone(frame,lum,true);}
+        double iso=Math.Sqrt(Math.Max(100,s.FilmIso)/400.0),frequency=1500.0/(Math.Max(frame.Width,frame.Height)*(1+s.GrainSize/100.0*5)*Math.Sqrt(iso));
+        System.Threading.Tasks.Parallel.For(0,frame.Height,Options(),delegate(int y){
+            for(int x=0;x<frame.Width;x++){
+                int i=(y*frame.Width+x)*3;double edge=Edge(x,y,frame),shade=1-s.Vignette/100.0*.75*edge*edge;
+                double light=glow==null?0:glow.At(x,y,frame)/(85/255.0)*s.Bloom/100.0*.65;
+                double gx=x*frequency,gy=y*frequency,l=frame.LumaAt(i);int a=(int)gx,b=(int)gy;double tx=gx-a,ty=gy-b;
+                double soft=(Hash(a,b)*(1-tx)+Hash(a+1,b)*tx)*(1-ty)+(Hash(a,b+1)*(1-tx)+Hash(a+1,b+1)*tx)*ty;
+                double noise=s.Grain/100.0*18/255*Math.Min(2.8,iso)*(.25+.75*4*l*(1-l))*(soft*(1-s.GrainRoughness/100.0)+Hash((int)(gx*2),(int)(gy*2))*s.GrainRoughness/100.0);
+                for(int c=0;c<3;c++){double v=frame.Pixels[i+c];frame.Pixels[i+c]=Clip((v+(1-v)*light)*shade+noise);}
+            }
+        });
+    }
+}
+
+sealed class SakiRawLocalTone
+{
+    readonly int w,h;readonly float[] grid;
+    internal SakiRawLocalTone(SakiRawFrame frame,float[] lum,bool highlights)
+    {
+        double scale=Math.Min(1,384.0/Math.Max(frame.Width,frame.Height));
+        w=Math.Max(1,(int)Math.Round(frame.Width*scale));h=Math.Max(1,(int)Math.Round(frame.Height*scale));grid=new float[w*h];
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){
+            int x0=x*frame.Width/w,x1=(x+1)*frame.Width/w,y0=y*frame.Height/h,y1=(y+1)*frame.Height/h;double sum=0;
+            for(int yy=y0;yy<y1;yy++)for(int xx=x0;xx<x1;xx++){float v=lum[yy*frame.Width+xx];sum+=highlights?Math.Max(0,v-170/255f):v;}
+            grid[y*w+x]=(float)(sum/((x1-x0)*(y1-y0)));
+        }
+        int radius=Math.Max(1,(int)Math.Round(Math.Min(w,h)*(highlights?.025:.045)));float[] tmp=new float[grid.Length];
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){float sum=0;int a=Math.Max(0,x-radius),b=Math.Min(w-1,x+radius);for(int k=a;k<=b;k++)sum+=grid[y*w+k];tmp[y*w+x]=sum/(b-a+1);}
+        for(int y=0;y<h;y++)for(int x=0;x<w;x++){float sum=0;int a=Math.Max(0,y-radius),b=Math.Min(h-1,y+radius);for(int k=a;k<=b;k++)sum+=tmp[k*w+x];grid[y*w+x]=sum/(b-a+1);}
+    }
+    internal float At(int x,int y,SakiRawFrame frame)
+    {
+        double gx=Math.Max(0,Math.Min(w-1,(x+.5)*w/frame.Width-.5)),gy=Math.Max(0,Math.Min(h-1,(y+.5)*h/frame.Height-.5));
+        int a=(int)gx,b=(int)gy,c=Math.Min(w-1,a+1),d=Math.Min(h-1,b+1);double tx=gx-a,ty=gy-b;
+        return (float)((grid[b*w+a]*(1-tx)+grid[b*w+c]*tx)*(1-ty)+(grid[d*w+a]*(1-tx)+grid[d*w+c]*tx)*ty);
+    }
+}
+
+// RGB16 encoders do not pass through System.Drawing (which may truncate high-bit-depth data).
+static class SakiRawOutput
+{
+    internal static void Save(SakiRawFrame frame,string folder,string extension,ref string temp)
+    {
+        string file=Path.Combine(folder,".saki-raw-"+Guid.NewGuid().ToString("N")+".tmp");
+        using(FileStream stream=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+            temp=file;
+            if(extension==".tif")WriteTiff(frame,stream);
+            else if(extension==".png")WritePng(frame,stream);
+            else throw new NotSupportedException("RAW output format unavailable.");
+            stream.Flush(true);
+        }
+        // Verify headers, dimensions, bit depth and the expected uncompressed TIFF length.
+        using(FileStream stream=File.OpenRead(file))using(BinaryReader reader=new BinaryReader(stream)){
+            if(extension==".tif"){
+                ValidateTiff(reader,frame);
+            }else{
+                byte[] h=reader.ReadBytes(29);
+                if(h.Length!=29||h[0]!=137||h[12]!=73||h[13]!=72||h[14]!=68||h[15]!=82||ReadBE(h,16)!=(uint)frame.Width||ReadBE(h,20)!=(uint)frame.Height||h[24]!=16||h[25]!=2)throw new InvalidDataException("PNG16 validation failed.");
+                stream.Seek(-12,SeekOrigin.End);byte[] end=reader.ReadBytes(12);if(end[4]!=73||end[5]!=69||end[6]!=78||end[7]!=68)throw new InvalidDataException("PNG16 missing IEND.");
+            }
+        }
+    }
+    static void ValidateTiff(BinaryReader reader,SakiRawFrame frame)
+    {
+        Stream stream=reader.BaseStream;
+        if(reader.ReadUInt32()!=0x002a4949||reader.ReadUInt32()!=8||reader.ReadUInt16()!=13||stream.Length!=TiffOffset+6L*frame.Width*frame.Height)throw new InvalidDataException("TIFF16 header validation failed.");
+        uint w=0,h=0,bits=0,offset=0,samples=0,bytes=0;
+        for(int i=0;i<13;i++){
+            ushort tag=reader.ReadUInt16();reader.ReadUInt16();reader.ReadUInt32();uint value=reader.ReadUInt32();
+            switch(tag){case 256:w=value;break;case 257:h=value;break;case 258:bits=value;break;case 273:offset=value;break;case 277:samples=value;break;case 279:bytes=value;break;}
+        }
+        if(w!=frame.Width||h!=frame.Height||bits!=170||offset!=TiffOffset||samples!=3||bytes!=6L*frame.Width*frame.Height)throw new InvalidDataException("TIFF16 tags validation failed.");
+        stream.Position=bits;
+        if(reader.ReadUInt16()!=16||reader.ReadUInt16()!=16||reader.ReadUInt16()!=16)throw new InvalidDataException("TIFF16 bit depth validation failed.");
+    }
+    const uint TiffOffset=8+2+13*12+4+6+8+8;
+    static void Tag(BinaryWriter w,ushort tag,ushort type,uint count,uint value){w.Write(tag);w.Write(type);w.Write(count);w.Write(value);}
+    static void WriteTiff(SakiRawFrame f,Stream stream)
+    {
+        // Baseline little-endian RGB, 16 bits per channel, one uncompressed strip, top-left orientation.
+        using(BinaryWriter w=new BinaryWriter(stream,Encoding.UTF8,true)){
+            w.Write(0x002a4949u);w.Write(8u);w.Write((ushort)13);uint extra=8+2+13*12+4;
+            Tag(w,256,4,1,(uint)f.Width);Tag(w,257,4,1,(uint)f.Height);Tag(w,258,3,3,extra);
+            Tag(w,259,3,1,1);Tag(w,262,3,1,2);Tag(w,273,4,1,TiffOffset);Tag(w,274,3,1,1);
+            Tag(w,277,3,1,3);Tag(w,278,4,1,(uint)f.Height);Tag(w,279,4,1,checked((uint)(6L*f.Width*f.Height)));
+            Tag(w,282,5,1,extra+6);Tag(w,283,5,1,extra+14);Tag(w,284,3,1,1);w.Write(0u);
+            w.Write((ushort)16);w.Write((ushort)16);w.Write((ushort)16);w.Write(72u);w.Write(1u);w.Write(72u);w.Write(1u);
+            byte[] row=new byte[f.Width*6];for(int y=0;y<f.Height;y++){
+                int start=y*f.Width*3;for(int i=0;i<f.Width*3;i++){ushort v=SakiRawFrame.Word(f.Pixels[start+i]);row[i*2]=(byte)v;row[i*2+1]=(byte)(v>>8);}w.Write(row);
+            }
+        }
+    }
+    static uint ReadBE(byte[] a,int i){return ((uint)a[i]<<24)|((uint)a[i+1]<<16)|((uint)a[i+2]<<8)|a[i+3];}
+    static void BE(Stream s,uint v){s.WriteByte((byte)(v>>24));s.WriteByte((byte)(v>>16));s.WriteByte((byte)(v>>8));s.WriteByte((byte)v);}
+    static readonly uint[] crc=MakeCrc();
+    static uint[] MakeCrc(){uint[] t=new uint[256];for(uint i=0;i<256;i++){uint x=i;for(int b=0;b<8;b++)x=(x&1)!=0?0xedb88320u^(x>>1):x>>1;t[i]=x;}return t;}
+    static void Chunk(Stream s,string type,byte[] data,int count)
+    {
+        byte[] name=Encoding.ASCII.GetBytes(type);BE(s,(uint)count);s.Write(name,0,4);s.Write(data,0,count);
+        uint c=0xffffffff;foreach(byte b in name)c=crc[(c^b)&255]^(c>>8);for(int i=0;i<count;i++)c=crc[(c^data[i])&255]^(c>>8);BE(s,c^0xffffffff);
+    }
+    static void WritePng(SakiRawFrame f,Stream stream)
+    {
+        stream.Write(new byte[]{137,80,78,71,13,10,26,10},0,8);
+        using(MemoryStream h=new MemoryStream()){BE(h,(uint)f.Width);BE(h,(uint)f.Height);h.Write(new byte[]{16,2,0,0,0},0,5);Chunk(stream,"IHDR",h.ToArray(),13);}
+        Chunk(stream,"sRGB",new byte[]{0},1);
+        // .NET Framework DeflateStream writes raw DEFLATE. PNG requires zlib framing + Adler32.
+        using(IdatStream idat=new IdatStream(stream)){
+            idat.WriteByte(0x78);idat.WriteByte(0x9c);uint a=1,b=0;
+            using(var deflate=new System.IO.Compression.DeflateStream(idat,System.IO.Compression.CompressionMode.Compress,true)){
+                byte[] row=new byte[1+f.Width*6];
+                for(int y=0;y<f.Height;y++){
+                    row[0]=0;int start=y*f.Width*3;
+                    for(int i=0;i<f.Width*3;i++){ushort v=SakiRawFrame.Word(f.Pixels[start+i]);row[1+i*2]=(byte)(v>>8);row[2+i*2]=(byte)v;}
+                    foreach(byte v in row){a=(a+v)%65521;b=(b+a)%65521;}deflate.Write(row,0,row.Length);
+                }
+            }
+            BE(idat,(b<<16)|a);idat.Flush();
+        }
+        Chunk(stream,"IEND",new byte[0],0);
+    }
+    sealed class IdatStream:Stream
+    {
+        readonly Stream output;readonly byte[] buffer=new byte[65536];int used;
+        internal IdatStream(Stream stream){output=stream;}
+        public override bool CanRead{get{return false;}}public override bool CanSeek{get{return false;}}public override bool CanWrite{get{return true;}}
+        public override long Length{get{throw new NotSupportedException();}}public override long Position{get{throw new NotSupportedException();}set{throw new NotSupportedException();}}
+        public override int Read(byte[] b,int o,int n){throw new NotSupportedException();}public override long Seek(long o,SeekOrigin s){throw new NotSupportedException();}public override void SetLength(long l){throw new NotSupportedException();}
+        public override void Write(byte[] b,int offset,int count){while(count>0){int n=Math.Min(count,buffer.Length-used);Buffer.BlockCopy(b,offset,buffer,used,n);used+=n;offset+=n;count-=n;if(used==buffer.Length)Flush();}}
+        public override void Flush(){if(used>0){Chunk(output,"IDAT",buffer,used);used=0;}}
+        protected override void Dispose(bool disposing){if(disposing)Flush();base.Dispose(disposing);}
+    }
 }
