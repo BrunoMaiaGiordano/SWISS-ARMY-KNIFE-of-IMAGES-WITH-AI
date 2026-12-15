@@ -1,6 +1,8 @@
 No [![aislop](https://badges.scanaislop.com/score/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI.svg)](https://scanaislop.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI)
 
-<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/head_top_saki.jpg">
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/tophead.jpg">
+
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/head2.jpg">
 
 The new Absolute CINEMA plugin! Inspired by the Martin Scorcese meme, it adds advanced photo editing functions to SAKI. Possibly including LUTS and CUBS files. 24 Instagram Filters, 40 cinema filters and the Vintage Filters. An editing tool that you use your own explorer to edit your photos. It also allows colorization of images in White and White using Smart Colorization, without any AI intervention.
 SAKI was compiled directly from the Windows CMD prompt using Netframework 4 and has 95% credibility in NoAISLOP.
