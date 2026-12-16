@@ -3,10 +3,30 @@
 ____::\¯¯¯¯\`·.'|.·´`·.·|¨¨|       |:::|·.·´`·.|\¯¯¯¯\·./'|.·´`·.·|:::
 \____\/____/`·.'|____|::|____|:::|____|:|____|`·.|____|:::
  '`·.:::::::::::::`·./'`·.:::::`·'`·.:::::`·.'`·.:::::`·`·.::::'`·.'`·.:::::`·.
+No [![aislop](https://badges.scanaislop.com/score/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI.svg)](https://scanaislop.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI)
+
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/tophead.jpg">
+
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/head2.jpg">
+
+The new Absolute CINEMA plugin! Inspired by the Martin Scorcese meme, it adds advanced photo editing functions to SAKI. Possibly including LUTS and CUBS files. 24 Instagram Filters, 40 cinema filters and the Vintage Filters. An editing tool that you use your own explorer to edit your photos. It also allows colorization of images in White and White using Smart Colorization, without any AI intervention.
+SAKI was compiled directly from the Windows CMD prompt using Netframework 4 and has 95% credibility in NoAISLOP.
+
 SWISS ARMY KNIFE of IMAGES
+-------------
+👌🏻ABSOLUTE, Cinema!
+ASCII Art Support
+📐Resize
+<(o)> Resize With A.I.
+🌀 Rotate 90°
+🆔 Batch Rename
+🫀 Pixel Art
+▦ Create Collage
+PDF viewer
 
+SAKI-PDF-0.9-NO-2x is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
 
-SAKI-0.1 is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
+<img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_No_blur.jpg">
 
 👁View/Slideshow
 🔀Convert image(s)
@@ -16,21 +36,50 @@ ASCII Art Support
 🌀 Rotate 90°
 🆔 Batch Rename
 
+🫀 Pixel Art
+▦ Create Collage
+PDF viewer
+
+Enlarged and restored images with Real-ESRGAN 
+-------------
+<img src="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/blob/main/SAKI_building_restored.jpg">
+<img src="https://raw.githubusercontent.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/refs/heads/main/SAKI_plymouth_restored.jpg">
+
+Create Collages with your Favorites Pictures 
+-------------
+<img width="869" height="595" alt="image" src="https://github.com/user-attachments/assets/5443983d-cda6-4dce-86ab-0c9cc64f31f6" />
+<img width="1920" height="1080" alt="image" src="https://github.com/user-attachments/assets/f1c9f582-9d1a-4341-813b-e4d5ab2ca62e" />
+
 
 INSTALLATION
 -------------
-Unzip the ZIP file, open the "SAKI-0.3" folder, and run the "SAKI-0.3.exe" file. Don't worry; it performs a local installation that does not require Administrator privileges.
+Unzip the ZIP file, open the "SAKI-0.9" folder, and run the "SAKI-0.9.exe" file. Don't worry; it performs a local installation that does not require Administrator privileges.
 
-ATTENTION: After installation, do not delete the SAKI-0.1.exe file or the folder. They will likely be in your Windows Downloads folder; leave them there. You may delete the ZIP file if you wish.
+ATTENTION: After installation, do not delete the SAKI-0.9.exe file or the folder. They will likely be in your Windows Downloads folder; leave them there. You may delete the ZIP file if you wish.
 
 The C# code is simple and utilizes Microsoft .NET along with the CSC compiler built into Windows 10/11.
 
-To compile the SAKI-0.1.cs code, open a Windows terminal inside the unzipped folder and enter the following command:
+To compile the SAKI-PDF-0.9-NO-2x code, open a Windows terminal inside the unzipped folder and enter the following command:
 
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:seu_icone.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll SAKI-0.1.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:seu_icone.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll SAKI-PDF-0.9-NO-2x
 
 You can also compile it using Visual Studio. with a similar command. The installer contains libwebp.dll (BSD-3-Clause license), vcomp140.dll (Visual Studio)
 
+SAKI-0.9
+===============================================
+Pixel Art Support and BUG fixes
+
+SAKI-0.8
+===============================================
+BUG Fixes
+
+SAKI 0.7
+===============================================
+Collage Support
+
+SAKI 0.6
+===============================================
+ASCII Support and Bug Fix.
 
 SAKI 0.5 - november, 21th, 2015
 ===============================================

@@ -7205,7 +7205,7 @@ static class SakiMetadata
     }
 }
 
-// Embedded metadata panel; one background read per panel at a time.
+// Embedded read-only metadata panel; one background read per panel at a time.
 sealed class SakiMetadataPanel : UserControl
 {
     readonly TextBox output = new TextBox { Dock=DockStyle.Fill, Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Both, WordWrap=false, Font=new Font("Consolas",9f) };
