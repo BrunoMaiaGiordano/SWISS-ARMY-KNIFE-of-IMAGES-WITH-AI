@@ -10,6 +10,28 @@ using System.Runtime.InteropServices;
 using System.Reflection;
 using System.Text;
 
+// Reuse the executable icon for every SAKI-owned Windows Forms window.
+// Keep the shared icon alive for the lifetime of the process.
+class SakiWindow : Form
+{
+    static readonly Icon ApplicationIcon = LoadApplicationIcon();
+
+    internal SakiWindow()
+    {
+        if (ApplicationIcon != null) Icon = ApplicationIcon;
+    }
+
+    static Icon LoadApplicationIcon()
+    {
+        try { return System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.TraceWarning("SAKI window icon: " + ex.Message);
+            return null;
+        }
+    }
+}
+
 class Program
 {
     static string[] extensoes = { "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "heic", "heif", "avif" };
@@ -481,7 +503,7 @@ class Program
 
     static void ExecutarComProgresso(string titulo, int total, Action<Action<int, string>> executar)
     {
-        using (Form form = new Form {
+        using (Form form = new SakiWindow {
             Text = titulo, ClientSize = new Size(475, 145),
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false,
             MinimizeBox = false, ControlBox = false, StartPosition = FormStartPosition.CenterScreen,
@@ -529,7 +551,7 @@ class Program
 
     static void ExecutarJanelaConversao(List<string> arquivos)
     {
-        using (Form form = new Form { Text = "Convert " + arquivos.Count + " Files", ClientSize = new Size(350, 165), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen })
+        using (Form form = new SakiWindow { Text = "Convert " + arquivos.Count + " Files", ClientSize = new Size(350, 165), FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen })
         {
             Label lbl = new Label { Text = "Choose the output format:", Left = 20, Top = 15, Width = 310 };
             ComboBox combo = new ComboBox { Left = 20, Top = 40, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -815,7 +837,7 @@ class Program
             MessageBox.Show(resumo, titulo, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        using (Form form = new Form { Text = titulo, ClientSize = new Size(640, 420), StartPosition = FormStartPosition.CenterScreen })
+        using (Form form = new SakiWindow { Text = titulo, ClientSize = new Size(640, 420), StartPosition = FormStartPosition.CenterScreen })
         {
             TextBox texto = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both,
                 WordWrap = false, Dock = DockStyle.Fill, Text = resumo + "\r\n\r\n" + string.Join("\r\n\r\n", falhas.ToArray()) };
@@ -922,7 +944,7 @@ class Program
 
     static bool EscolherSaidaRaw(SakiPhotoSettings settings)
     {
-        using(Form form=new Form{Text="SAKI | RAW export",ClientSize=new Size(410,155),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,StartPosition=FormStartPosition.CenterScreen}){
+        using(Form form=new SakiWindow{Text="SAKI | RAW export",ClientSize=new Size(410,155),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,StartPosition=FormStartPosition.CenterScreen}){
             Label label=new Label{Text="RAW output format (originals are kept unchanged):",Left=15,Top=14,Width=380,Height=24};
             ComboBox format=new ComboBox{Left=15,Top=43,Width=380,DropDownStyle=ComboBoxStyle.DropDownList};
             format.Items.AddRange(new object[]{"TIFF - 16 bits/channel (RGB)","PNG - 16 bits/channel (RGB)","JPEG - 8 bits/channel (quality 95)"});format.SelectedIndex=0;
@@ -1063,7 +1085,7 @@ class Program
 
     static void AbrirJanelaRedimensionarIA(List<string> arquivos)
     {
-        using (Form form = new Form {
+        using (Form form = new SakiWindow {
             Text = "SAKI | Restore with AI - " + arquivos.Count + " image(s)",
             ClientSize = new Size(374, 182), FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen,
@@ -1108,7 +1130,7 @@ class Program
 
     static void AbrirJanelaRedimensionar(List<string> arquivos)
     {
-        Form form = new Form { Text = "Resize " + arquivos.Count + " image(s)", Width = 320, Height = 220, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
+        Form form = new SakiWindow { Text = "Resize " + arquivos.Count + " image(s)", Width = 320, Height = 220, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
 
         Label lblModo = new Label { Text = "Mode:", Left = 20, Top = 20, Width = 60 };
         ComboBox comboModo = new ComboBox { Left = 90, Top = 18, Width = 180, DropDownStyle = ComboBoxStyle.DropDownList };
@@ -1229,7 +1251,7 @@ class Program
 
     static void AbrirJanelaPixelArt(List<string> arquivos)
     {
-        using (Form form = new Form {
+        using (Form form = new SakiWindow {
             Text = "SAKI | Pixel Art - " + arquivos.Count + " image(s)",
             ClientSize = new Size(590, 531), FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false, StartPosition = FormStartPosition.CenterScreen,
@@ -2543,7 +2565,7 @@ class Program
 
     static void AbrirJanelaASCIIArt(List<string> arquivos)
     {
-        using (Form form = new Form {
+        using (Form form = new SakiWindow {
             Text = "SAKI | Create ASCII Art - " + arquivos.Count + " image(s)",
             ClientSize = new Size(390, 243),
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -2664,7 +2686,7 @@ class Program
     static void ProcessarRotacao(List<string> arquivos)
     {
         RotateFlipType transform;
-        using (Form form = new Form { Text="SAKI | Rotate", ClientSize=new Size(340,142), StartPosition=FormStartPosition.CenterScreen, FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false, BackColor=Color.White })
+        using (Form form = new SakiWindow { Text="SAKI | Rotate", ClientSize=new Size(340,142), StartPosition=FormStartPosition.CenterScreen, FormBorderStyle=FormBorderStyle.FixedDialog, MaximizeBox=false, MinimizeBox=false, BackColor=Color.White })
         {
             Label label=new Label { Text="Choose transformation:", Left=16,Top=14,Width=308 };
             ComboBox choice=new ComboBox { Left=16,Top=39,Width=308,DropDownStyle=ComboBoxStyle.DropDownList };
@@ -2703,7 +2725,7 @@ class Program
 
     static void AbrirJanelaRenomear(List<string> arquivos)
     {
-        Form form = new Form { Text = "Rename " + arquivos.Count + " files", Width = 350, Height = 140, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
+        Form form = new SakiWindow { Text = "Rename " + arquivos.Count + " files", Width = 350, Height = 140, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, StartPosition = FormStartPosition.CenterScreen };
         Label lblPattern = new Label { Text = "New Base Name:", Left = 20, Top = 20, Width = 180 };
         TextBox txtBase = new TextBox { Left = 20, Top = 45, Width = 290, Text = "Photo" };
         Button btnOk = new Button { Text = "Rename All", Left = 170, Top = 80, Width = 140, DialogResult = DialogResult.OK };
@@ -2787,7 +2809,7 @@ class Program
     }
 }
 
-class VisualizadorForm : Form
+class VisualizadorForm : SakiWindow
 {
     private List<string> imagens;
     private int index;
@@ -2930,7 +2952,7 @@ class VisualizadorForm : Form
     }
 }
 
-sealed class SakiCollageForm : Form
+sealed class SakiCollageForm : SakiWindow
 {
     const int MaxImages = 100;
     const long MaxPixels = 40000000L;
@@ -4356,7 +4378,119 @@ sealed class SakiPhotoControlStack : Panel
     }
 }
 
-sealed class SakiPhotoEditorForm : Form
+// Compact toolbar glyphs, drawn locally with GDI+ (no fonts, icon files or DLLs).
+static class SakiToolbarIcons
+{
+    internal enum Glyph { Undo, Redo, Split, Info, Crop, Straighten, WhiteBalance, Aberration, Spot, Local, Histogram }
+    static readonly Color Accent=Color.FromArgb(192,0,93);
+    static readonly Color ActiveBackground=Color.FromArgb(250,232,241);
+    internal static Action Bind(ButtonBase button,Glyph glyph,string accessibleName,Func<bool> active)
+    {
+        button.Text="";button.AccessibleName=accessibleName;button.AccessibleDescription=accessibleName;
+        button.AutoSize=false;button.Size=new Size(30,30);button.Margin=new Padding(0,3,5,3);
+        button.FlatStyle=FlatStyle.Flat;button.UseVisualStyleBackColor=false;
+        button.FlatAppearance.BorderSize=0;button.FlatAppearance.MouseOverBackColor=Color.FromArgb(238,238,238);
+        button.FlatAppearance.MouseDownBackColor=ActiveBackground;button.FlatAppearance.CheckedBackColor=ActiveBackground;
+        button.ImageAlign=ContentAlignment.MiddleCenter;button.TextImageRelation=TextImageRelation.Overlay;
+        Bitmap owned=null;int lastSize=0;bool lastEnabled=false,lastActive=false;
+        Action refresh=delegate {
+            if(button.IsDisposed||button.Disposing)return;
+            bool enabled=button.Enabled,on=active!=null&&active();
+            int size=Math.Max(12,Math.Min(48,Math.Min(button.Width,button.Height)*3/4));
+            button.BackColor=on?ActiveBackground:Color.White;
+            if(owned!=null&&lastSize==size&&lastEnabled==enabled&&lastActive==on)return;
+            Bitmap next=Draw(glyph,size,enabled,on);Bitmap old=owned;
+            owned=next;button.Image=next;lastSize=size;lastEnabled=enabled;lastActive=on;
+            if(old!=null)old.Dispose();
+        };
+        button.EnabledChanged+=delegate{refresh();};button.SizeChanged+=delegate{refresh();};
+        CheckBox toggle=button as CheckBox;
+        if(toggle!=null)toggle.CheckedChanged+=delegate{refresh();};
+        button.Disposed+=delegate{if(owned!=null){owned.Dispose();owned=null;}};
+        refresh();return refresh;
+    }
+    static Bitmap Draw(Glyph glyph,int size,bool enabled,bool active)
+    {
+        Bitmap bitmap=new Bitmap(size,size,PixelFormat.Format32bppArgb);
+        try {
+            using(Graphics g=Graphics.FromImage(bitmap))
+            using(Pen p=new Pen(!enabled?Color.FromArgb(150,150,150):active?Accent:Color.FromArgb(40,40,40),2.1f))
+            using(SolidBrush ink=new SolidBrush(p.Color)){
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                g.ScaleTransform(size/24f,size/24f);
+                p.StartCap=p.EndCap=System.Drawing.Drawing2D.LineCap.Round;
+                p.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
+                switch(glyph){
+                    case Glyph.Undo:case Glyph.Redo:DrawHistory(g,p,glyph==Glyph.Redo);break;
+                    case Glyph.Split:
+                        // Outline only: both panels remain hollow, including in the active state.
+                        g.DrawRectangle(p,3.5f,3.5f,17,17);g.DrawLine(p,12,3.5f,12,20.5f);break;
+                    case Glyph.Info:
+                        g.DrawEllipse(p,3,3,18,18);g.FillEllipse(ink,10.8f,6.3f,2.4f,2.4f);
+                        g.DrawLine(p,12,11,12,17);g.DrawLine(p,10,11,12,11);g.DrawLine(p,10,17,14,17);break;
+                    case Glyph.Crop:
+                        g.DrawLines(p,new[]{new Point(6,2),new Point(6,18),new Point(22,18)});
+                        g.DrawLines(p,new[]{new Point(2,6),new Point(18,6),new Point(18,22)});break;
+                    case Glyph.Straighten:
+                        g.DrawPolygon(p,new[]{new Point(3,8),new Point(19,4),new Point(22,16),new Point(6,20)});
+                        p.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;g.DrawLine(p,1,12,23,12);break;
+                    case Glyph.WhiteBalance:DrawEyedropper(g,p);break;
+                    case Glyph.Aberration:DrawRgb(g,p,enabled);break;
+                    case Glyph.Spot:DrawSpot(g,p);break;
+                    case Glyph.Local:DrawLocal(g,p);break;
+                    case Glyph.Histogram:
+                        g.DrawLine(p,4,20,4,13);g.DrawLine(p,9,20,9,9);
+                        g.DrawLine(p,14,20,14,3);g.DrawLine(p,19,20,19,8);break;
+                }
+            }
+            return bitmap;
+        }catch{bitmap.Dispose();throw;}
+    }
+    static void DrawHistory(Graphics g,Pen p,bool redo)
+    {
+        if(redo){g.TranslateTransform(24,0);g.ScaleTransform(-1,1);}
+        // Undo and Redo share exactly the same path; Redo mirrors it.
+        g.DrawLines(p,new[]{new PointF(8,3.5f),new PointF(3,8.5f),new PointF(8,13.5f)});
+        g.DrawLine(p,3,8.5f,13,8.5f);
+        g.DrawBezier(p,13,8.5f,23,8.5f,23,20,13,20);
+        g.DrawLine(p,13,20,10,20);
+    }
+    static void DrawEyedropper(Graphics g,Pen p)
+    {
+        g.DrawPolygon(p,new[]{new Point(3,21),new Point(4,16),new Point(13,7),new Point(17,11),new Point(8,20)});
+        using(SolidBrush ink=new SolidBrush(p.Color)){
+            g.FillPolygon(ink,new[]{new Point(11,6),new Point(16,1),new Point(20,1),new Point(23,4),new Point(23,7),new Point(18,12)});
+        }
+        g.DrawLine(p,11,5,19,13);
+    }
+    static void DrawRgb(Graphics g,Pen p,bool enabled)
+    {
+        if(!enabled){g.DrawEllipse(p,6,2,12,12);g.DrawEllipse(p,2,10,12,12);g.DrawEllipse(p,10,10,12,12);return;}
+        using(SolidBrush red=new SolidBrush(Color.FromArgb(180,239,41,64)))
+        using(SolidBrush green=new SolidBrush(Color.FromArgb(180,20,190,87)))
+        using(SolidBrush blue=new SolidBrush(Color.FromArgb(180,54,88,232))){
+            g.FillEllipse(red,6,2,12,12);g.FillEllipse(green,2,10,12,12);g.FillEllipse(blue,10,10,12,12);
+        }
+    }
+    static void DrawSpot(Graphics g,Pen p)
+    {
+        g.TranslateTransform(12,12);g.RotateTransform(-45);
+        using(var path=new System.Drawing.Drawing2D.GraphicsPath()){
+            path.AddArc(-11,-4,8,8,90,180);path.AddArc(3,-4,8,8,270,180);path.CloseFigure();g.DrawPath(p,path);
+        }
+        g.DrawLine(p,-4,-4,-4,4);g.DrawLine(p,4,-4,4,4);
+        using(var dot=new SolidBrush(p.Color)){
+            foreach(int x in new[]{-8,-6,6,8}){g.FillEllipse(dot,x-.6f,-2,.9f,.9f);g.FillEllipse(dot,x-.6f,1,.9f,.9f);}
+        }
+    }
+    static void DrawLocal(Graphics g,Pen p)
+    {
+        g.DrawEllipse(p,6,6,12,12);p.DashStyle=System.Drawing.Drawing2D.DashStyle.Dot;g.DrawEllipse(p,2,2,20,20);
+        using(var brush=new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(7,7,10,10),Color.FromArgb(50,p.Color),p.Color,45f))g.FillEllipse(brush,7,7,10,10);
+    }
+}
+
+sealed class SakiPhotoEditorForm : SakiWindow
 {
     readonly List<string> paths;
     readonly Bitmap[] originals = new Bitmap[9];
@@ -4498,7 +4632,8 @@ sealed class SakiPhotoEditorForm : Form
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
         panel.Controls.Add(Heading("Batch preview"),0,0);
         FlowLayoutPanel nav=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=true,AutoScroll=false,Margin=Padding.Empty };
-        nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before,compare,metadataButton,cropButton,straightenButton,wbButton,caButton,spotButton,localButton,histogramButton,undoButton,redoButton}); panel.Controls.Add(nav,0,1);
+        ConfigureToolbarIcons();
+        nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before,undoButton,redoButton,compare,metadataButton,cropButton,straightenButton,wbButton,caButton,spotButton,localButton,histogramButton}); panel.Controls.Add(nav,0,1);
         nav.SizeChanged += delegate {
             if(nav.ClientSize.Width<1)return;
             int rows=1,used=0;
@@ -4512,7 +4647,7 @@ sealed class SakiPhotoEditorForm : Form
         localButton.Click+=delegate{OpenRetouch(SakiRetouchMode.Local);};
         histogramButton.CheckedChanged+=delegate{previewLayout.RowStyles[5].Height=histogramButton.Checked?115:0;histogram.Visible=histogramButton.Checked;RefreshHistogram();};
         tips.SetToolTip(wbButton,"White balance eyedropper (selected photo)");tips.SetToolTip(caButton,"Lateral chromatic aberration correction (selected photo)");
-        tips.SetToolTip(spotButton,"Feathered spot cloning (selected photo)");tips.SetToolTip(localButton,"Radial and graduated local adjustments (selected photo)");
+        tips.SetToolTip(spotButton,"Spot removal - feathered cloning (selected photo)");tips.SetToolTip(localButton,"Radial and graduated local adjustments (selected photo)");
         tips.SetToolTip(undoButton,"Undo last editing step (Ctrl+Z)");tips.SetToolTip(redoButton,"Redo editing step (Ctrl+Y)");
         cropButton.Click += delegate { OpenGeometry(false); };
         straightenButton.Click += delegate { OpenGeometry(true); };
@@ -4534,6 +4669,25 @@ sealed class SakiPhotoEditorForm : Form
         panel.Controls.Add(previewGrid,0,2);panel.Controls.Add(selectionLabel,0,3);panel.Controls.Add(metadata,0,4);panel.Controls.Add(histogram,0,5);
         metadataButton.Click += delegate { ToggleMetadata(); };
         return panel;
+    }
+    void ConfigureToolbarIcons()
+    {
+        SakiToolbarIcons.Bind(undoButton,SakiToolbarIcons.Glyph.Undo,"Undo (Ctrl+Z)",null);
+        SakiToolbarIcons.Bind(redoButton,SakiToolbarIcons.Glyph.Redo,"Redo (Ctrl+Y)",null);
+        SakiToolbarIcons.Bind(compare,SakiToolbarIcons.Glyph.Split,"Split view (B)",delegate{return compare.Checked;});
+        Action updateInfo=SakiToolbarIcons.Bind(metadataButton,SakiToolbarIcons.Glyph.Info,"Metadata (I)",delegate{return metadata.Visible;});
+        metadata.VisibleChanged+=delegate{updateInfo();};
+        SakiToolbarIcons.Bind(cropButton,SakiToolbarIcons.Glyph.Crop,"Crop (C)",null);
+        SakiToolbarIcons.Bind(straightenButton,SakiToolbarIcons.Glyph.Straighten,"Straighten (H)",null);
+        SakiToolbarIcons.Bind(wbButton,SakiToolbarIcons.Glyph.WhiteBalance,"White balance eyedropper",null);
+        SakiToolbarIcons.Bind(caButton,SakiToolbarIcons.Glyph.Aberration,"Chromatic aberration",null);
+        SakiToolbarIcons.Bind(spotButton,SakiToolbarIcons.Glyph.Spot,"Spot removal",null);
+        SakiToolbarIcons.Bind(localButton,SakiToolbarIcons.Glyph.Local,"Local adjustments",null);
+        SakiToolbarIcons.Bind(histogramButton,SakiToolbarIcons.Glyph.Histogram,"RGB histogram",delegate{return histogramButton.Checked;});
+        // Approved order: Show originals first, then the icon strip starting with Undo / Redo.
+        undoButton.Margin=new Padding(0,3,5,3);redoButton.Margin=new Padding(0,3,7,3);
+        before.Margin=new Padding(4,8,10,0);
+        tips.SetToolTip(metadataButton,"Image metadata (I)");tips.SetToolTip(histogramButton,"RGB histogram");
     }
     void ToggleMetadata()
     {
@@ -5114,7 +5268,7 @@ sealed class SakiGeometry
     }
 }
 
-sealed class SakiGeometryDialog : Form
+sealed class SakiGeometryDialog : SakiWindow
 {
     readonly Bitmap source;
     readonly SakiCropSurface surface=new SakiCropSurface {Dock=DockStyle.Fill,BackColor=Color.FromArgb(28,28,28)};
@@ -5389,7 +5543,7 @@ sealed class SakiComparePictureBox : PictureBox
 }
 
 // A single owned, modeless photo window. Only the UI thread touches the cache.
-sealed class SakiPhotoLargePreview : Form
+sealed class SakiPhotoLargePreview : SakiWindow
 {
     readonly List<string> paths;
     readonly SakiPreviewCache cache;
@@ -5551,7 +5705,7 @@ sealed class SakiPhotoLargePreview : Form
     }
 }
 
-sealed class SakiPhotoPresetForm : Form
+sealed class SakiPhotoPresetForm : SakiWindow
 {
     sealed class GalleryTile
     {
@@ -7253,7 +7407,7 @@ sealed class SakiColorCanvas : Control
     {if(disposing){mask.Dispose();if(preview!=null)preview.Dispose();}base.Dispose(disposing);}
 }
 
-sealed class SakiColorizeForm : Form
+sealed class SakiColorizeForm : SakiWindow
 {
     readonly SakiColorSource source;
     readonly SakiColorPlane plane;
@@ -7885,7 +8039,7 @@ static class SakiMetadata
 {
     internal static void Show(string path)
     {
-        using (Form form = new Form { Text = "SAKI | Image Metadata", Size = new Size(820, 620), StartPosition = FormStartPosition.CenterScreen, Font = new Font("Segoe UI", 9f) })
+        using (Form form = new SakiWindow { Text = "SAKI | Image Metadata", Size = new Size(820, 620), StartPosition = FormStartPosition.CenterScreen, Font = new Font("Segoe UI", 9f) })
         {
             TextBox output = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10f) };
             FlowLayoutPanel footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
@@ -8083,7 +8237,7 @@ static class SakiExifToolEditor
         bool raw=SakiRaw.IsRaw(path); string ext=Path.GetExtension(path).ToLowerInvariant();
         bool full=!raw&&(ext==".jpg"||ext==".jpeg"||ext==".jfif"||ext==".tif"||ext==".tiff");
         string[] tags=full?new string[]{"EXIF:Artist","EXIF:Copyright","EXIF:ImageDescription","IPTC:ObjectName","IPTC:Caption-Abstract","IPTC:By-line","XMP-dc:Title","XMP-dc:Description","XMP-dc:Creator","XMP-dc:Rights","XMP-xmp:Rating"}:new string[]{"XMP-dc:Title","XMP-dc:Description","XMP-dc:Creator","XMP-dc:Rights","XMP-xmp:Rating"};
-        using(Form dialog=new Form { Text="SAKI | Edit Metadata",Size=new Size(720,570),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false }) {
+        using(Form dialog=new SakiWindow { Text="SAKI | Edit Metadata",Size=new Size(720,570),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false }) {
             bool busy=false, writeAttempted=false;
             string writeReport=null;
             using (var writer = new System.ComponentModel.BackgroundWorker())
@@ -8646,7 +8800,7 @@ sealed class SakiRetouchCanvas:Control
 }
 
 enum SakiRetouchMode { WhiteBalance, Aberration, Spot, Local }
-sealed class SakiRetouchDialog:Form
+sealed class SakiRetouchDialog:SakiWindow
 {
     readonly Bitmap original;
     readonly SakiRawFrame raw;
