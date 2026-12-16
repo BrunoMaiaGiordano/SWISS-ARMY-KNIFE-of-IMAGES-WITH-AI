@@ -4363,7 +4363,7 @@ sealed class SakiPhotoEditorForm : Form
     readonly Label pageLabel = new Label { AutoSize=true, Margin=new Padding(12,9,12,0) };
     readonly Button previous = new Button { Text="<",Width=36,Height=30 };
     readonly Button next = new Button { Text=">",Width=36,Height=30 };
-    readonly SakiMetadataPanel metadata = new SakiMetadataPanel { Dock=DockStyle.Fill, Visible=false };
+    readonly SakiMetadataPanel metadata = new SakiMetadataPanel(true) { Dock=DockStyle.Fill, Visible=false };
     readonly Button metadataButton = new Button { Text="Info (I)", Width=85, Height=30 };
     TableLayoutPanel previewLayout;
     readonly Label selectionLabel = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
@@ -7190,25 +7190,41 @@ static class SakiMetadata
             }
             foreach (string error in directory.Errors) text.AppendLine("Warning: " + error);
         }
+        if(SakiRaw.IsRaw(path)) {
+            string sidecar=path+".xmp";
+            if(File.Exists(sidecar)) {
+                text.AppendLine(); text.AppendLine("[SAKI XMP sidecar]");
+                using(StreamReader reader=new StreamReader(sidecar,Encoding.UTF8,true)) {
+                    char[] data=new char[65536]; int count=reader.ReadBlock(data,0,data.Length);
+                    text.AppendLine(new string(data,0,count));
+                    if(!reader.EndOfStream)text.AppendLine("[Additional sidecar content omitted]");
+                }
+            }
+        }
         return text.ToString();
     }
 }
 
-// Embedded read-only metadata panel; one background read per panel at a time.
+// Embedded metadata panel; one background read per panel at a time.
 sealed class SakiMetadataPanel : UserControl
 {
     readonly TextBox output = new TextBox { Dock=DockStyle.Fill, Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Both, WordWrap=false, Font=new Font("Consolas",9f) };
     readonly Button copy = new Button { Text="Copy all", Dock=DockStyle.Right, Width=90, Enabled=false };
+    readonly Button edit = new Button { Text="Edit metadata", Dock=DockStyle.Right, Width=110, Enabled=false };
     readonly Label heading = new Label { Text="Image metadata (EXIF / IPTC / XMP)", Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
     readonly System.ComponentModel.BackgroundWorker worker = new System.ComponentModel.BackgroundWorker();
     string requested, running, loaded;
     string metadataReadResult;
     bool disposed;
-    internal SakiMetadataPanel()
+    internal SakiMetadataPanel(bool editable = false)
     {
         BackColor=Color.White;
         Panel bar=new Panel { Dock=DockStyle.Top, Height=30 };
         bar.Controls.Add(heading); bar.Controls.Add(copy);
+        if(editable) { bar.Controls.Add(edit); edit.Click += delegate {
+            string path=requested;
+            if(path!=null && SakiExifToolEditor.Show(FindForm(),path)) { loaded=null; StartRead(); }
+        }; }
         Controls.Add(output); Controls.Add(bar);
         copy.Click += delegate { try { if(output.TextLength>0) Clipboard.SetText(output.Text); } catch(Exception ex) { MessageBox.Show(ex.Message,"SAKI | Clipboard"); } };
         worker.DoWork += delegate(object sender,System.ComponentModel.DoWorkEventArgs e) {
@@ -7218,7 +7234,7 @@ sealed class SakiMetadataPanel : UserControl
         worker.RunWorkerCompleted += delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e) {
             if(disposed||IsDisposed)return;
             if(String.Equals(requested,running,StringComparison.OrdinalIgnoreCase)) {
-                loaded=running; output.Text=e.Error==null?metadataReadResult:e.Error.Message; output.SelectionStart=0; output.SelectionLength=0; copy.Enabled=true;
+                loaded=running; output.Text=e.Error==null?metadataReadResult:e.Error.Message; output.SelectionStart=0; output.SelectionLength=0; copy.Enabled=true; edit.Enabled=SakiExifToolEditor.Supports(loaded);
             }
             StartRead();
         };
@@ -7227,7 +7243,7 @@ sealed class SakiMetadataPanel : UserControl
     {
         if(disposed)return;
         if(String.Equals(requested,path,StringComparison.OrdinalIgnoreCase))return;
-        requested=path; loaded=null; copy.Enabled=false;
+        requested=path; loaded=null; copy.Enabled=false; edit.Enabled=false;
         output.Text=path==null?"Select an image.":"Reading metadata...";
         StartRead();
     }
@@ -7240,5 +7256,102 @@ sealed class SakiMetadataPanel : UserControl
     {
         if(disposing){disposed=true;worker.Dispose();}
         base.Dispose(disposing);
+    }
+}
+
+
+// Optional metadata writer. Never uses cmd.exe or a shell.
+static class SakiExifToolEditor
+{
+    static string Executable()
+    {
+        string root=AppDomain.CurrentDomain.BaseDirectory;
+        string nested=Path.Combine(Path.Combine(root,"ExifTool"),"exiftool.exe");
+        if(File.Exists(nested))return nested;
+        return Path.Combine(root,"exiftool.exe");
+    }
+    internal static bool Supports(string path)
+    {
+        if(String.IsNullOrEmpty(path))return false;
+        string ext=Path.GetExtension(path).ToLowerInvariant();
+        return SakiRaw.IsRaw(path)||ext==".jpg"||ext==".jpeg"||ext==".jfif"||ext==".tif"||ext==".tiff"||ext==".png"||ext==".webp";
+    }
+    internal static bool Show(IWin32Window owner,string path)
+    {
+        string exe=Executable();
+        if(!File.Exists(exe)) { MessageBox.Show(owner,"Install ExifTool/exiftool.exe with its exiftool_files folder to enable editing.","SAKI | Metadata"); return false; }
+        bool raw=SakiRaw.IsRaw(path); string ext=Path.GetExtension(path).ToLowerInvariant();
+        bool full=!raw&&(ext==".jpg"||ext==".jpeg"||ext==".jfif"||ext==".tif"||ext==".tiff");
+        string[] tags=full?new string[]{"EXIF:Artist","EXIF:Copyright","EXIF:ImageDescription","IPTC:ObjectName","IPTC:Caption-Abstract","IPTC:By-line","XMP-dc:Title","XMP-dc:Description","XMP-dc:Creator","XMP-dc:Rights","XMP-xmp:Rating"}:new string[]{"XMP-dc:Title","XMP-dc:Description","XMP-dc:Creator","XMP-dc:Rights","XMP-xmp:Rating"};
+        using(Form dialog=new Form { Text="SAKI | Edit Metadata",Size=new Size(720,570),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false }) {
+            bool busy=false, saved=false;
+            Label note=new Label { Dock=DockStyle.Top,Height=70,Padding=new Padding(8),Text=Path.GetFileName(path)+Environment.NewLine+(raw?"RAW preserved. Changes are stored in "+Path.GetFileName(path)+".xmp.":"Changes modify this file; ExifTool keeps its original backup.")+Environment.NewLine+"Check only the fields to change. Checked empty values remove the field." };
+            TableLayoutPanel grid=new TableLayoutPanel { Dock=DockStyle.Fill,AutoScroll=true,ColumnCount=2,Padding=new Padding(8) };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,210));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            CheckBox[] checks=new CheckBox[tags.Length];TextBox[] values=new TextBox[tags.Length];
+            for(int i=0;i<tags.Length;i++) {
+                checks[i]=new CheckBox { Text=tags[i],AutoSize=true,Anchor=AnchorStyles.Left };
+                values[i]=new TextBox { Dock=DockStyle.Top,Enabled=false };
+                int index=i;checks[i].CheckedChanged+=delegate { values[index].Enabled=checks[index].Checked; };
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute,32));grid.Controls.Add(checks[i],0,i);grid.Controls.Add(values[i],1,i);
+            }
+            FlowLayoutPanel footer=new FlowLayoutPanel { Dock=DockStyle.Bottom,Height=44,FlowDirection=FlowDirection.RightToLeft };
+            Button save=new Button { Text="Save",Width=100,Height=30 }, cancel=new Button { Text="Close",Width=100,Height=30 };
+            footer.Controls.Add(cancel);footer.Controls.Add(save);dialog.Controls.Add(grid);dialog.Controls.Add(note);dialog.Controls.Add(footer);
+            cancel.Click+=delegate { dialog.Close(); };dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e) { if(busy)e.Cancel=true; };
+            save.Click+=delegate {
+                List<string> args=new List<string>();
+                for(int i=0;i<tags.Length;i++)if(checks[i].Checked) {
+                    string value=values[i].Text;
+                    if(value.IndexOfAny(new char[]{'\r','\n','\0'})>=0){MessageBox.Show(dialog,"Use single-line values.");return;}
+                    if(tags[i]=="XMP-xmp:Rating"&&value.Length>0) {int rating;if(!Int32.TryParse(value,out rating)||rating<0||rating>5){MessageBox.Show(dialog,"Rating must be 0 to 5.");return;}}
+                    args.Add("-"+tags[i]+"="+value);
+                }
+                if(args.Count==0)return;
+                if(MessageBox.Show(dialog,"Write the selected fields?", "SAKI | Metadata",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+                busy=true;grid.Enabled=false;save.Enabled=false;cancel.Enabled=false;note.Text="Saving metadata...";
+                Thread thread=new Thread(delegate() {
+                    string error=null, report=null;
+                    try { report=Write(exe,path,raw,args); } catch(Exception ex){error=ex.Message;}
+                    try { dialog.BeginInvoke((MethodInvoker)delegate {
+                        busy=false;grid.Enabled=true;save.Enabled=true;cancel.Enabled=true;
+                        if(error!=null){note.Text="Metadata write failed.";MessageBox.Show(dialog,error,"SAKI | ExifTool");}
+                        else {saved=true;MessageBox.Show(dialog,report,"SAKI | ExifTool");dialog.Close();}
+                    }); } catch(InvalidOperationException) { }
+                });thread.IsBackground=true;thread.Start();
+            };
+            dialog.ShowDialog(owner);return saved;
+        }
+    }
+    static string Write(string exe,string path,bool raw,List<string> changes)
+    {
+        string source=Path.GetFullPath(path), target=source;
+        List<string> args=new List<string>(changes);
+        if(raw) {
+            target=source+".xmp";
+            if(!File.Exists(target)){args.Add("-o");args.Add(target);target=source;}
+        }
+        args.Add("--");args.Add(target);
+        var psi=new System.Diagnostics.ProcessStartInfo {
+            FileName=exe,Arguments="-charset filename=utf8 -@ -",WorkingDirectory=Path.GetDirectoryName(exe),
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
+            StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+        };
+        StringBuilder output=new StringBuilder(),errors=new StringBuilder();
+        using(var process=new System.Diagnostics.Process { StartInfo=psi }) {
+            process.OutputDataReceived+=delegate(object sender,System.Diagnostics.DataReceivedEventArgs e){if(e.Data!=null)output.AppendLine(e.Data);};
+            process.ErrorDataReceived+=delegate(object sender,System.Diagnostics.DataReceivedEventArgs e){if(e.Data!=null)errors.AppendLine(e.Data);};
+            if(!process.Start())throw new IOException("ExifTool could not start.");
+            process.BeginOutputReadLine();process.BeginErrorReadLine();
+            try {
+                byte[] payload=new UTF8Encoding(false).GetBytes(String.Join("\n",args.ToArray())+"\n");
+                process.StandardInput.BaseStream.Write(payload,0,payload.Length);process.StandardInput.BaseStream.Flush();process.StandardInput.Close();
+                if(!process.WaitForExit(120000)){process.Kill();throw new IOException("ExifTool timed out; inspect the original and backup before retrying.");}
+                process.WaitForExit();
+                string report=output.ToString()+errors.ToString();
+                if(process.ExitCode!=0||report.IndexOf("Error:",StringComparison.OrdinalIgnoreCase)>=0)throw new IOException(report);
+                return report.Length==0?"ExifTool completed.":report;
+            } catch { try { if(!process.HasExited)process.Kill(); } catch { } throw; }
+        }
     }
 }
