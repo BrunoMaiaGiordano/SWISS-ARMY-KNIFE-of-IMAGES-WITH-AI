@@ -5181,7 +5181,7 @@ sealed class SakiCropSurface : Control
     }
     static PointF Normalize(Point p,RectangleF r){return new PointF(Clamp((p.X-r.X)/r.Width,0,1),Clamp((p.Y-r.Y)/r.Height,0,1));}
     static RectangleF Project(RectangleF c,RectangleF r){return new RectangleF(r.X+c.X*r.Width,r.Y+c.Y*r.Height,c.Width*r.Width,c.Height*r.Height);}
-    static PointF Handle(RectangleF c,int x,int y){return new PointF(x<0?c.Left:x>0?c.Right:c.Left+c.Width/2,y<0?c.Top:y>0?c.Bottom:c.Top+c.Height/2);}
+    static PointF CropHandlePosition(RectangleF c,int x,int y){return new PointF(x<0?c.Left:x>0?c.Right:c.Left+c.Width/2,y<0?c.Top:y>0?c.Bottom:c.Top+c.Height/2);}
     bool HitHandle(Point p,RectangleF c,out int hx,out int hy)
     {
         hx=hy=0;float best=121;
@@ -5189,7 +5189,7 @@ sealed class SakiCropSurface : Control
             if(x==0&&y==0)continue;
             // With locked ratio, corner handles are sufficient and unambiguous.
             if(Aspect>0&&(x==0||y==0))continue;
-            PointF h=Handle(c,x,y);float dx=p.X-h.X,dy=p.Y-h.Y,d=dx*dx+dy*dy;
+            PointF h=CropHandlePosition(c,x,y);float dx=p.X-h.X,dy=p.Y-h.Y,d=dx*dx+dy*dy;
             if(d<=best){best=d;hx=x;hy=y;}
         }
         return hx!=0||hy!=0;
@@ -5274,7 +5274,7 @@ sealed class SakiCropSurface : Control
         g.DrawRectangle(Pens.White,c.X,c.Y,c.Width,c.Height);
         for(int y=-1;y<=1;y++)for(int x=-1;x<=1;x++){
             if((x==0&&y==0)||(Aspect>0&&(x==0||y==0)))continue;
-            PointF h=Handle(c,x,y);RectangleF grip=new RectangleF(h.X-5,h.Y-5,10,10);
+            PointF h=CropHandlePosition(c,x,y);RectangleF grip=new RectangleF(h.X-5,h.Y-5,10,10);
             g.FillRectangle(Brushes.White,grip);g.DrawRectangle(Pens.Black,grip.X,grip.Y,grip.Width,grip.Height);
         }
     }
