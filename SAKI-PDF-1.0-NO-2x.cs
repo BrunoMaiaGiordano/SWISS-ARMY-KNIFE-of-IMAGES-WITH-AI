@@ -5014,7 +5014,15 @@ sealed class SakiHistoryState
     internal readonly SakiPhotoSettings Settings;internal readonly PointF[][] Points;
     internal SakiHistoryState(SakiPhotoSettings settings,PointF[][] points){Settings=settings;Points=points;}
     static int[] Values(SakiPhotoSettings s){return new[]{s.UseGpu?1:0,(int)Math.Round(s.Strength*100),(int)Math.Round(s.Gamma*10),s.Black,s.White,s.Brightness,s.Contrast,s.Saturation,(int)Math.Round(s.Exposure*10),s.Temperature,s.Highlights,s.Shadows,s.Vibrance,s.Hdr,s.Sharpness,s.Clarity,s.Dehaze,s.NoiseReduction,s.Grain,s.Vignette,s.Bloom,s.GrainSize,s.GrainRoughness,s.FilmIso,s.HueOverlap};}
-    static bool Equal<T>(T[] a,T[] b){if(a.Length!=b.Length)return false;var eq=EqualityComparer<T>.Default;for(int i=0;i<a.Length;i++)if(!eq.Equals(a[i],b[i]))return false;return true;}
+    static bool Equal<T>(T[] a,T[] b)
+    {
+        if(a.Length!=b.Length)return false;
+        var eq=EqualityComparer<T>.Default;
+        int index=0;
+        foreach(T value in a)
+            if(!eq.Equals(value,b[index++]))return false;
+        return true;
+    }
     static bool SameMap<T>(Dictionary<string,T> a,Dictionary<string,T> b) where T:class
     {if(a.Count!=b.Count)return false;foreach(var pair in a){T value;if(!b.TryGetValue(pair.Key,out value)||!Object.ReferenceEquals(pair.Value,value))return false;}return true;}
     internal bool Same(SakiHistoryState other)
@@ -8240,8 +8248,18 @@ sealed class SakiRetouchRecipe
     internal bool Equivalent(SakiRetouchRecipe other)
     {
         if(Red!=other.Red||Green!=other.Green||Blue!=other.Blue||RedScale!=other.RedScale||BlueScale!=other.BlueScale||Defringe!=other.Defringe||Spots.Count!=other.Spots.Count||Masks.Count!=other.Masks.Count)return false;
-        for(int i=0;i<Spots.Count;i++){SakiSpot a=Spots[i],b=other.Spots[i];if(a.Source!=b.Source||a.Target!=b.Target||a.Radius!=b.Radius||a.Feather!=b.Feather)return false;}
-        for(int i=0;i<Masks.Count;i++){SakiMask a=Masks[i],b=other.Masks[i];if(a.Start!=b.Start||a.End!=b.End||a.Radial!=b.Radial||a.Exposure!=b.Exposure||a.Contrast!=b.Contrast||a.Saturation!=b.Saturation||a.Temperature!=b.Temperature||a.Clarity!=b.Clarity||a.Feather!=b.Feather)return false;}
+        int index=0;
+        foreach(SakiSpot a in Spots)
+        {
+            SakiSpot b=other.Spots[index++];
+            if(a.Source!=b.Source||a.Target!=b.Target||a.Radius!=b.Radius||a.Feather!=b.Feather)return false;
+        }
+        index=0;
+        foreach(SakiMask a in Masks)
+        {
+            SakiMask b=other.Masks[index++];
+            if(a.Start!=b.Start||a.End!=b.End||a.Radial!=b.Radial||!a.Tone.Equivalent(b.Tone))return false;
+        }
         return true;
     }
 }
@@ -8251,12 +8269,34 @@ sealed class SakiSpot
     internal readonly float Radius,Feather;
     internal SakiSpot(PointF target,PointF source,float radius,float feather){Target=target;Source=source;Radius=radius;Feather=feather;}
 }
+// Immutable tone settings travel together with a mask when its geometry changes.
+struct SakiMaskTone
+{
+    internal readonly float Exposure,Contrast,Saturation,Temperature,Clarity,Feather;
+    internal SakiMaskTone(float exposure,float contrast,float saturation,float temperature,float clarity,float feather)
+    {
+        Exposure=exposure;Contrast=contrast;Saturation=saturation;
+        Temperature=temperature;Clarity=clarity;Feather=feather;
+    }
+    internal bool Equivalent(SakiMaskTone other)
+    {
+        return Exposure==other.Exposure&&Contrast==other.Contrast&&Saturation==other.Saturation&&
+            Temperature==other.Temperature&&Clarity==other.Clarity&&Feather==other.Feather;
+    }
+}
 sealed class SakiMask
 {
     internal readonly PointF Start,End;
     internal readonly bool Radial;
-    internal readonly float Exposure,Contrast,Saturation,Temperature,Clarity,Feather;
-    internal SakiMask(PointF start,PointF end,bool radial,float ev,float contrast,float sat,float temp,float clarity,float feather){Start=start;End=end;Radial=radial;Exposure=ev;Contrast=contrast;Saturation=sat;Temperature=temp;Clarity=clarity;Feather=feather;}
+    internal readonly SakiMaskTone Tone;
+    internal float Exposure{get{return Tone.Exposure;}}
+    internal float Contrast{get{return Tone.Contrast;}}
+    internal float Saturation{get{return Tone.Saturation;}}
+    internal float Temperature{get{return Tone.Temperature;}}
+    internal float Clarity{get{return Tone.Clarity;}}
+    internal float Feather{get{return Tone.Feather;}}
+    internal SakiMask(PointF start,PointF end,bool radial,SakiMaskTone tone)
+    {Start=start;End=end;Radial=radial;Tone=tone;}
 }
 // Shared math on developed RGB. RAW never goes through an 8-bit bitmap for export.
 static class SakiRetouchEngine
@@ -8496,18 +8536,25 @@ sealed class SakiRetouchCanvas:Control
     static PointF Project(PointF p,RectangleF r){return new PointF(r.X+p.X*r.Width,r.Y+p.Y*r.Height);}
     static float Limit(float v){return Math.Max(0,Math.Min(1,v));}
     static PointF Normalize(Point p,RectangleF r){return new PointF(Limit((p.X-r.X)/r.Width),Limit((p.Y-r.Y)/r.Height));}
-    void CheckHandle(Point p,RectangleF r,PointF point,int index,int end,ref float best,ref int hit,ref int side)
+    struct HandleHit
+    {
+        internal float DistanceSquared;
+        internal int Index,Side;
+    }
+    void CheckHandle(Point p,RectangleF r,PointF point,int index,int end,ref HandleHit best)
     {
         PointF h=Project(point,r);float dx=p.X-h.X,dy=p.Y-h.Y,d=dx*dx+dy*dy;
-        if(d<best){best=d;hit=index;side=end;}
+        if(d<best.DistanceSquared){best.DistanceSquared=d;best.Index=index;best.Side=end;}
     }
     int Hit(Point p,RectangleF r,out int side)
     {
-        side=0;int hit=-1;float best=144;
+        side=0;
         if(!Overlay||Recipe==null||r.IsEmpty||Pending.HasValue||(ModifierKeys&Keys.Shift)!=0)return -1;
-        if(Mode==SakiRetouchMode.Spot){int i=0;foreach(SakiSpot spot in Recipe.Spots){CheckHandle(p,r,spot.Target,i,0,ref best,ref hit,ref side);CheckHandle(p,r,spot.Source,i,1,ref best,ref hit,ref side);i++;}}
-        else if(Mode==SakiRetouchMode.Local){int i=0;foreach(SakiMask mask in Recipe.Masks){CheckHandle(p,r,mask.Start,i,0,ref best,ref hit,ref side);CheckHandle(p,r,mask.End,i,1,ref best,ref hit,ref side);i++;}}
-        return hit;
+        var best=new HandleHit{DistanceSquared=144,Index=-1,Side=0};
+        if(Mode==SakiRetouchMode.Spot){int i=0;foreach(SakiSpot spot in Recipe.Spots){CheckHandle(p,r,spot.Target,i,0,ref best);CheckHandle(p,r,spot.Source,i,1,ref best);i++;}}
+        else if(Mode==SakiRetouchMode.Local){int i=0;foreach(SakiMask mask in Recipe.Masks){CheckHandle(p,r,mask.Start,i,0,ref best);CheckHandle(p,r,mask.End,i,1,ref best);i++;}}
+        side=best.Side;
+        return best.Index;
     }
     protected override void OnMouseDown(MouseEventArgs e)
     {
@@ -8536,7 +8583,7 @@ sealed class SakiRetouchCanvas:Control
         }else if(Mode==SakiRetouchMode.Local&&handleIndex<Recipe.Masks.Count){
             PointF a=handleEnd==0?next:startMask.Start,b=handleEnd==1?next:startMask.End;
             if(Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)<.002f)return;
-            Recipe.Masks[handleIndex]=new SakiMask(a,b,startMask.Radial,startMask.Exposure,startMask.Contrast,startMask.Saturation,startMask.Temperature,startMask.Clarity,startMask.Feather);
+            Recipe.Masks[handleIndex]=new SakiMask(a,b,startMask.Radial,startMask.Tone);
         }
         Invalidate();
     }
@@ -8704,7 +8751,12 @@ sealed class SakiRetouchDialog:Form
         SakiMask m=Recipe.Masks[items.SelectedIndex];loading=true;
         try{exposure.Value=Math.Max(exposure.Minimum,Math.Min(exposure.Maximum,Math.Round((decimal)m.Exposure,1)));contrast.Value=Math.Round((decimal)m.Contrast*100);saturation.Value=Math.Round((decimal)m.Saturation*100);temperature.Value=Math.Round((decimal)m.Temperature*100);clarity.Value=Math.Round((decimal)m.Clarity*100);feather.Value=Math.Round((decimal)m.Feather*100);shape.SelectedIndex=m.Radial?0:1;}finally{loading=false;}
     }
-    SakiMask MakeMask(PointF a,PointF b,bool radial){return new SakiMask(a,b,radial,(float)exposure.Value,(float)contrast.Value/100,(float)saturation.Value/100,(float)temperature.Value/100,(float)clarity.Value/100,(float)feather.Value/100);}
+    SakiMask MakeMask(PointF a,PointF b,bool radial)
+    {
+        var tone=new SakiMaskTone((float)exposure.Value,(float)contrast.Value/100,
+            (float)saturation.Value/100,(float)temperature.Value/100,(float)clarity.Value/100,(float)feather.Value/100);
+        return new SakiMask(a,b,radial,tone);
+    }
     void ChangeMask()
     {if(loading||items.SelectedIndex<0)return;int i=items.SelectedIndex;SakiMask old=Recipe.Masks[i];Recipe.Masks[i]=MakeMask(old.Start,old.End,old.Radial);Queue();}
     void Pick(PointF p)
