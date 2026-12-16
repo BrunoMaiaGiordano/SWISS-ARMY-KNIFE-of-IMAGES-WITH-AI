@@ -169,7 +169,7 @@ class Program
                 using (RegistryKey shellKey = key.CreateSubKey("shell"))
                 {
                     // Remove only the known legacy SAKI entries, not unrelated shell verbs.
-                    foreach (string legacy in new string[] { "0_View", "1_Converter", "2_Redimensionar", "2a_ResizeAI", "2b_ASCIIArt", "2c_PixelArt", "2d_Collage", "2e_PhotoEditor", "3_Rotacionar", "4_Renomear", "5_Sobre", "09a_Colorize" })
+                    foreach (string legacy in new string[] { "0_View", "1_Converter", "2_Redimensionar", "2a_ResizeAI", "2b_ASCIIArt", "2c_PixelArt", "2d_Collage", "2e_PhotoEditor", "3_Rotacionar", "4_Renomear", "5_Sobre", "09a_Colorize", "09b_Metadata" })
                     {
                         try { shellKey.DeleteSubKeyTree(legacy, false); }
                         catch (Exception ex) { avisos.Add("Legacy menu: " + legacy + ": " + ex.Message); }
@@ -216,6 +216,8 @@ class Program
             using(RegistryKey key=Registry.CurrentUser.CreateSubKey(string.Format(baseMenuPath,ext))){
                 key.SetValue("MUIVerb","Swiss Army Knife of Images");key.SetValue("SubCommands","");key.SetValue("Icon",exePath);
                 using(RegistryKey shell=key.CreateSubKey("shell")){
+                    try { shell.DeleteSubKeyTree("09b_Metadata", false); }
+                    catch (Exception ex) { avisos.Add("Legacy RAW metadata menu: " + ex.Message); }
                     using(ConfigurarItemMenu(shell,"00_PhotoEditor","🙌 Absolute CINEMA! (RAW)","",string.Format("\"{0}\" -photoedit \"%1\"",exePath),avisos)){}
                     using(ConfigurarItemMenu(shell,"01_View","👁 View/Slideshow","",string.Format("\"{0}\" -view \"%1\"",exePath),avisos)){}
                     using(ConfigurarItemMenu(shell,"02_Converter","🔀 Convert image(s)","",string.Format("\"{0}\" -convert \"%1\"",exePath),avisos)){}
@@ -275,6 +277,7 @@ class Program
         string acao = args[0];
         if (acao == "-uninstall") { DesinstalarCaniveteLocal(); return; }
         if (acao == "-about") { MostrarSobre(); return; }
+        if (acao == "-metadata") { if (args.Length >= 2 && File.Exists(args[1])) SakiMetadata.Show(args[1]); return; }
         if (acao == "-rawcheck") { DiagnosticarRaw(args); return; }
 
         if (acao == "-pdfview")
@@ -2788,6 +2791,7 @@ class VisualizadorForm : Form
     private List<string> imagens;
     private int index;
     private PictureBox pb;
+    private readonly SakiMetadataPanel metadata = new SakiMetadataPanel { Dock = DockStyle.Right, Width = 340, Visible = false };
     private bool isFullscreen = false;
     private FormBorderStyle originalStyle;
     private FormWindowState originalState;
@@ -2807,6 +2811,7 @@ class VisualizadorForm : Form
         pb.Dock = DockStyle.Fill;
         pb.SizeMode = PictureBoxSizeMode.Zoom;
         this.Controls.Add(pb);
+        this.Controls.Add(metadata);
 
         Shown += delegate { BeginInvoke(new MethodInvoker(AtualizarImagem)); };
     }
@@ -2828,16 +2833,23 @@ class VisualizadorForm : Form
             Image antiga = pb.Image;
             pb.Image = Program.CarregarImagem(caminho);
             if (antiga != null) antiga.Dispose();
-            this.Text = string.Format("View - [{0}/{1}] - {2}", index + 1, imagens.Count, Path.GetFileName(caminho));
+            this.Text = string.Format("View - [{0}/{1}] - {2}", index + 1, imagens.Count, Path.GetFileName(caminho)) + " | I: Info";
         }
         catch (Exception ex)
         {
             this.Text = "Error loading image: " + ex.Message;
         }
+        if (metadata.Visible) metadata.SetPath(imagens[index]);
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
+        if (keyData == Keys.I)
+        {
+            metadata.Visible = !metadata.Visible;
+            if (metadata.Visible && imagens.Count > 0) metadata.SetPath(imagens[index]);
+            return true;
+        }
         if (keyData == Keys.Right)
         {
             if (imagens.Count > 0)
@@ -4351,6 +4363,9 @@ sealed class SakiPhotoEditorForm : Form
     readonly Label pageLabel = new Label { AutoSize=true, Margin=new Padding(12,9,12,0) };
     readonly Button previous = new Button { Text="<",Width=36,Height=30 };
     readonly Button next = new Button { Text=">",Width=36,Height=30 };
+    readonly SakiMetadataPanel metadata = new SakiMetadataPanel { Dock=DockStyle.Fill, Visible=false };
+    readonly Button metadataButton = new Button { Text="Info (I)", Width=85, Height=30 };
+    TableLayoutPanel previewLayout;
     readonly Label selectionLabel = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
     readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval=90 };
     int page, activeTile; bool updating, closed;
@@ -4408,12 +4423,14 @@ sealed class SakiPhotoEditorForm : Form
     }
     Control BuildPreview()
     {
-        TableLayoutPanel panel=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,Margin=new Padding(0,0,12,0) };
+        TableLayoutPanel panel=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Margin=new Padding(0,0,12,0) };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,30)); panel.RowStyles.Add(new RowStyle(SizeType.Absolute,38)); panel.RowStyles.Add(new RowStyle(SizeType.Percent,100)); panel.RowStyles.Add(new RowStyle(SizeType.Absolute,26));
+        previewLayout=panel;
+        panel.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
         panel.Controls.Add(Heading("Batch preview"),0,0);
         FlowLayoutPanel nav=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=false,AutoScroll=false,Margin=Padding.Empty };
-        nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before}); panel.Controls.Add(nav,0,1);
+        nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before,metadataButton}); panel.Controls.Add(nav,0,1);
         previewGrid=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
         for(int i=0;i<9;i++) {
             int index=i;
@@ -4426,7 +4443,26 @@ sealed class SakiPhotoEditorForm : Form
             tile.Controls.Add(views[i]);tile.Controls.Add(captions[i]);previewGrid.Controls.Add(tile);
         }
         previewGrid.SizeChanged += delegate {LayoutPreviewTiles();};
-        panel.Controls.Add(previewGrid,0,2);panel.Controls.Add(selectionLabel,0,3);return panel;
+        panel.Controls.Add(previewGrid,0,2);panel.Controls.Add(selectionLabel,0,3);panel.Controls.Add(metadata,0,4);
+        metadataButton.Click += delegate { ToggleMetadata(); };
+        return panel;
+    }
+    void ToggleMetadata()
+    {
+        bool show=!metadata.Visible;
+        previewLayout.RowStyles[4].Height=show?Math.Min(220,Math.Max(100,previewLayout.Height/3)):0;
+        metadata.Visible=show;
+        if(show) RefreshMetadata();
+    }
+    void RefreshMetadata()
+    {
+        int selected=page*9+activeTile;
+        if(metadata.Visible) metadata.SetPath(activeTile>=0&&selected<paths.Count?paths[selected]:null);
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
+    {
+        if(keyData==Keys.I){ToggleMetadata();return true;}
+        return base.ProcessCmdKey(ref msg,keyData);
     }
     int PagePhotoCount(){return Math.Max(0,Math.Min(9,paths.Count-page*9));}
     static int[] PreviewRows(int count)
@@ -4626,6 +4662,7 @@ sealed class SakiPhotoEditorForm : Form
         if(activeTile>=0&&rawOriginals[activeTile]!=null){gpu.Text="RAW: CPU";tips.SetToolTip(gpu,"RAW uses Float32 CPU multicore; OpenCL is available for conventional images.");}
         else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";tips.SetToolTip(gpu,"Use OpenCL GPU when available; uncheck for CPU multicore only.");}
         colorize.Text=colorize.Enabled&&colorizations.ContainsKey(paths[page*9+activeTile])?"Edit Colorization":"Smart Colorization";
+        RefreshMetadata();
         selectionLabel.Text=activeTile<0?"No preview available on this page.":originals[activeTile]==null?"Selected photo could not be decoded.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click to select; double-click photo to enlarge.";
     }
     void RenderPreviews()
@@ -7104,5 +7141,103 @@ static class SakiRawOutput
         public override void Write(byte[] b,int offset,int count){while(count>0){int n=Math.Min(count,buffer.Length-used);Buffer.BlockCopy(b,offset,buffer,used,n);used+=n;offset+=n;count-=n;if(used==buffer.Length)Flush();}}
         public override void Flush(){if(used>0){Chunk(output,"IDAT",buffer,used);used=0;}}
         protected override void Dispose(bool disposing){if(disposing)Flush();base.Dispose(disposing);}
+    }
+}
+
+
+// Read-only metadata inspection. Does not decode image pixels or modify files.
+static class SakiMetadata
+{
+    internal static void Show(string path)
+    {
+        using (Form form = new Form { Text = "SAKI | Image Metadata", Size = new Size(820, 620), StartPosition = FormStartPosition.CenterScreen, Font = new Font("Segoe UI", 9f) })
+        {
+            TextBox output = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, Font = new Font("Consolas", 10f) };
+            FlowLayoutPanel footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 42, FlowDirection = FlowDirection.RightToLeft };
+            Button close = new Button { Text = "Close", Width = 100, Height = 30, DialogResult = DialogResult.OK };
+            Button copy = new Button { Text = "Copy all", Width = 100, Height = 30, Enabled = false };
+            copy.Click += delegate { try { if (output.TextLength > 0) Clipboard.SetText(output.Text); } catch (Exception ex) { MessageBox.Show(ex.Message, "SAKI | Clipboard"); } };
+            footer.Controls.Add(close); footer.Controls.Add(copy);
+            form.Controls.Add(output); form.Controls.Add(footer); form.AcceptButton = close;
+            output.Text = "Reading metadata...";
+            form.Shown += delegate {
+                Thread worker = new Thread(delegate() {
+                    string result;
+                    try { result = Read(path); } catch (Exception ex) { result = "Metadata could not be read: " + ex.Message; }
+                    try { form.BeginInvoke((MethodInvoker)delegate { if (!form.IsDisposed) { output.Text = result; output.SelectionStart = 0; copy.Enabled = true; } }); }
+                    catch (InvalidOperationException) { /* Window was closed while reading. */ }
+                });
+                worker.IsBackground = true; worker.Start();
+            };
+            form.ShowDialog();
+        }
+    }
+
+    internal static string Read(string path)
+    {
+        StringBuilder text = new StringBuilder();
+        FileInfo file = new FileInfo(path);
+        text.AppendLine(file.FullName);
+        text.AppendLine("File size: " + file.Length.ToString("N0") + " bytes");
+        text.AppendLine("Modified: " + file.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss"));
+        foreach (var directory in MetadataExtractor.ImageMetadataReader.ReadMetadata(path))
+        {
+            text.AppendLine(); text.AppendLine("[" + directory.Name + "]");
+            foreach (var tag in directory.Tags)
+            {
+                try { text.AppendLine(tag.Name + ": " + (tag.Description ?? "(no description)")); }
+                catch (Exception ex) { text.AppendLine(tag.Name + ": [" + ex.Message + "]"); }
+            }
+            foreach (string error in directory.Errors) text.AppendLine("Warning: " + error);
+        }
+        return text.ToString();
+    }
+}
+
+// Embedded read-only metadata panel; one background read per panel at a time.
+sealed class SakiMetadataPanel : UserControl
+{
+    readonly TextBox output = new TextBox { Dock=DockStyle.Fill, Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Both, WordWrap=false, Font=new Font("Consolas",9f) };
+    readonly Button copy = new Button { Text="Copy all", Dock=DockStyle.Right, Width=90, Enabled=false };
+    readonly Label heading = new Label { Text="Image metadata (EXIF / IPTC / XMP)", Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
+    readonly System.ComponentModel.BackgroundWorker worker = new System.ComponentModel.BackgroundWorker();
+    string requested, running, loaded;
+    bool disposed;
+    internal SakiMetadataPanel()
+    {
+        BackColor=Color.White;
+        Panel bar=new Panel { Dock=DockStyle.Top, Height=30 };
+        bar.Controls.Add(heading); bar.Controls.Add(copy);
+        Controls.Add(output); Controls.Add(bar);
+        copy.Click += delegate { try { if(output.TextLength>0) Clipboard.SetText(output.Text); } catch(Exception ex) { MessageBox.Show(ex.Message,"SAKI | Clipboard"); } };
+        worker.DoWork += delegate(object sender,System.ComponentModel.DoWorkEventArgs e) {
+            try { e.Result=SakiMetadata.Read((string)e.Argument); }
+            catch(Exception ex) { e.Result="Metadata could not be read: "+ex.Message; }
+        };
+        worker.RunWorkerCompleted += delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e) {
+            if(disposed||IsDisposed)return;
+            if(String.Equals(requested,running,StringComparison.OrdinalIgnoreCase)) {
+                loaded=running; output.Text=e.Error==null?(string)e.Result:e.Error.Message; output.SelectionStart=0; output.SelectionLength=0; copy.Enabled=true;
+            }
+            StartRead();
+        };
+    }
+    internal void SetPath(string path)
+    {
+        if(disposed)return;
+        if(String.Equals(requested,path,StringComparison.OrdinalIgnoreCase))return;
+        requested=path; loaded=null; copy.Enabled=false;
+        output.Text=path==null?"Select an image.":"Reading metadata...";
+        StartRead();
+    }
+    void StartRead()
+    {
+        if(disposed||worker.IsBusy||requested==null||String.Equals(loaded,requested,StringComparison.OrdinalIgnoreCase))return;
+        running=requested; worker.RunWorkerAsync(running);
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if(disposing){disposed=true;worker.Dispose();}
+        base.Dispose(disposing);
     }
 }

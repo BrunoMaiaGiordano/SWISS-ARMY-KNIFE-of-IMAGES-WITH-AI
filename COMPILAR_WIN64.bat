@@ -12,6 +12,8 @@ if not exist "%CSC%" (
  /out:"SAKI-1.0-Absolute_Cinema.exe" ^
  /resource:"SAKI_InstallerArt.jpg",SAKI.InstallerArt ^
  /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll ^
+ /r:MetadataExtractor.dll ^
+ /r:XmpCore.dll ^
  "SAKI-PDF-1.0-NO-2x.cs" "PdfiumViewer.cs" "SakiRealEsrgan.cs"
 if errorlevel 1 (
  echo.
