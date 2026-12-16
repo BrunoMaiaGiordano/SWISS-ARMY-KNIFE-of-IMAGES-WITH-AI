@@ -7202,6 +7202,7 @@ sealed class SakiMetadataPanel : UserControl
     readonly Label heading = new Label { Text="Image metadata (EXIF / IPTC / XMP)", Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
     readonly System.ComponentModel.BackgroundWorker worker = new System.ComponentModel.BackgroundWorker();
     string requested, running, loaded;
+    string metadataReadResult;
     bool disposed;
     internal SakiMetadataPanel()
     {
@@ -7211,13 +7212,13 @@ sealed class SakiMetadataPanel : UserControl
         Controls.Add(output); Controls.Add(bar);
         copy.Click += delegate { try { if(output.TextLength>0) Clipboard.SetText(output.Text); } catch(Exception ex) { MessageBox.Show(ex.Message,"SAKI | Clipboard"); } };
         worker.DoWork += delegate(object sender,System.ComponentModel.DoWorkEventArgs e) {
-            try { e.Result=SakiMetadata.Read((string)e.Argument); }
-            catch(Exception ex) { e.Result="Metadata could not be read: "+ex.Message; }
+            try { metadataReadResult=SakiMetadata.Read((string)e.Argument); }
+            catch(Exception ex) { metadataReadResult="Metadata could not be read: "+ex.Message; }
         };
         worker.RunWorkerCompleted += delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e) {
             if(disposed||IsDisposed)return;
             if(String.Equals(requested,running,StringComparison.OrdinalIgnoreCase)) {
-                loaded=running; output.Text=e.Error==null?(string)e.Result:e.Error.Message; output.SelectionStart=0; output.SelectionLength=0; copy.Enabled=true;
+                loaded=running; output.Text=e.Error==null?metadataReadResult:e.Error.Message; output.SelectionStart=0; output.SelectionLength=0; copy.Enabled=true;
             }
             StartRead();
         };
