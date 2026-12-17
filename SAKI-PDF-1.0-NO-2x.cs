@@ -501,7 +501,7 @@ class Program
         }
     }
 
-    static void ExecutarComProgresso(string titulo, int total, Action<Action<int, string>> executar)
+    internal static void ExecutarComProgresso(string titulo, int total, Action<Action<int, string>> executar)
     {
         using (Form form = new SakiWindow {
             Text = titulo, ClientSize = new Size(475, 145),
@@ -3508,7 +3508,7 @@ sealed class SakiPhotoSettings
     internal double Strength = 1, Gamma = 1;
     internal int Black = 0, White = 255, Brightness, Contrast, Saturation;
     internal double Exposure;
-    internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness, Clarity, Dehaze, NoiseReduction, Grain, Vignette, Bloom;
+    internal int Temperature, Highlights, Shadows, Vibrance, Hdr, Sharpness, Clarity, Dehaze, NatureDetails, NoiseReduction, Grain, Vignette, Bloom;
     internal int GrainSize=35, GrainRoughness=50, FilmIso=400;
     internal Dictionary<string,SakiColorRecipe> Colorizations;
     internal SakiPhotoSettings Copy() { return (SakiPhotoSettings)MemberwiseClone(); }
@@ -3938,7 +3938,8 @@ static class SakiPhotoDetail
         bool denoise=settings.NoiseReduction!=0;
         bool detail=settings.Hdr!=0||settings.Sharpness!=0||settings.Clarity!=0||settings.Dehaze!=0;
         bool film=settings.Grain!=0||settings.Vignette!=0||settings.Bloom!=0;
-        if(!denoise&&!detail&&!film)return false;
+        bool nature=settings.NatureDetails!=0;
+        if(!denoise&&!detail&&!film&&!nature)return false;
         if(denoise) {
             Frame source=new Frame(data,size);
             DenoisePass pass=new DenoisePass(source,settings.NoiseReduction);
@@ -3949,6 +3950,7 @@ static class SakiPhotoDetail
             DetailPass pass=new DetailPass(source,settings);
             ApplyRows(data,source,pass.RenderRow);
         }
+        if(nature)SakiNatureDetails.ApplyBitmap(data,size,settings.NatureDetails);
         if(film) {
             Frame source=new Frame(data,size);
             FilmPass pass=new FilmPass(source,settings);
@@ -4554,6 +4556,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     readonly SakiPhotoSlider sharpness=new SakiPhotoSlider("Sharpness",0,100,0,1);
     readonly SakiPhotoSlider clarity=new SakiPhotoSlider("Clarity",-100,100,0,1);
     readonly SakiPhotoSlider dehaze=new SakiPhotoSlider("Dehaze",0,100,0,1);
+    readonly SakiPhotoSlider natureDetails=new SakiPhotoSlider("Nature Details",0,100,0,1);
     readonly SakiPhotoSlider noiseReduction=new SakiPhotoSlider("Noise reduction",0,100,0,1);
     readonly CheckBox before = new CheckBox { Text="Show originals", AutoSize=true, Margin=new Padding(12,8,5,0) };
     readonly CheckBox compare = new CheckBox { Text="Split (B)", Appearance=Appearance.Button, TextAlign=ContentAlignment.MiddleCenter, Width=76,Height=30,Margin=new Padding(4,3,4,3) };
@@ -4565,6 +4568,10 @@ sealed class SakiPhotoEditorForm : SakiWindow
     readonly Button metadataButton = new Button { Text="Info (I)", Width=85, Height=30 };
     readonly Button cropButton = new Button { Text="Crop (C)", Width=84, Height=30, Enabled=false };
     readonly Button straightenButton = new Button { Text="Straighten (H)", Width=112, Height=30, Enabled=false };
+    readonly CheckBox saveOnExport=new CheckBox{Text="Save XMP on export",AutoSize=true,Margin=new Padding(8,7,0,0)};
+    readonly Button saveXmp=new Button{Text="Save XMP",Width=85,Height=26};
+    readonly Button loadXmp=new Button{Text="Load XMP",Width=85,Height=26,Enabled=false};
+    bool lutLibraryLoaded,initialXmpChecked;
     readonly CheckBox preserveMetadata=new CheckBox {Text="Keep metadata (incl. GPS)",Checked=true,Dock=DockStyle.Fill};
     TableLayoutPanel previewLayout;
     readonly Label selectionLabel = new Label { Dock=DockStyle.Fill, TextAlign=ContentAlignment.MiddleLeft, AutoEllipsis=true };
@@ -4617,7 +4624,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         tips.SetToolTip(colorize,"Colorize the selected photograph. Other photographs keep their own settings.");
         Button apply=new Button { Text="OK - Apply to all ("+paths.Count+")",Dock=DockStyle.Fill,BackColor=Color.FromArgb(192,30,83),ForeColor=Color.White,FlatStyle=FlatStyle.Flat,Margin=new Padding(4,8,4,4) };
         apply.FlatAppearance.BorderSize=0;
-        apply.Click += delegate { Settings=Snapshot(); Settings.PreserveMetadata=preserveMetadata.Checked; DialogResult=DialogResult.OK; Close(); };
+        apply.Click += delegate { if(saveOnExport.Checked&&!SaveAdjustments(false))return; Settings=Snapshot(); Settings.PreserveMetadata=preserveMetadata.Checked; DialogResult=DialogResult.OK; Close(); };
         footer.Controls.Add(preserveMetadata,0,0); footer.Controls.Add(cancel,1,0); footer.Controls.Add(colorize,2,0); footer.Controls.Add(reset,3,0); footer.Controls.Add(apply,4,0); root.Controls.Add(footer,0,1);
         Controls.Add(root); CancelButton=cancel;
         body.SizeChanged += delegate { ArrangeControls(); };
@@ -4630,7 +4637,16 @@ sealed class SakiPhotoEditorForm : SakiWindow
         previewLayout=panel;
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
-        panel.Controls.Add(Heading("Batch preview"),0,0);
+        var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        header.Controls.Add(Heading("Batch preview"),0,0);
+        var xmpBar=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Dock=DockStyle.Fill,Margin=Padding.Empty};
+        saveXmp.Margin=loadXmp.Margin=new Padding(2,1,2,1);
+        xmpBar.Controls.AddRange(new Control[]{saveXmp,loadXmp,saveOnExport});header.Controls.Add(xmpBar,1,0);panel.Controls.Add(header,0,0);
+        tips.SetToolTip(saveXmp,"Save adjustments for all photos in this batch to individual .saki.xmp files (Ctrl+S).");
+        tips.SetToolTip(loadXmp,"Restore the selected photo's XMP. Global adjustments apply to the whole batch (Ctrl+O).");
+        tips.SetToolTip(saveOnExport,"Also save editable XMP recipes before export. Original photographs are not changed.");
+        saveXmp.Click+=delegate{SaveAdjustments(true);};loadXmp.Click+=delegate{LoadAdjustments(false);};
         FlowLayoutPanel nav=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=true,AutoScroll=false,Margin=Padding.Empty };
         ConfigureToolbarIcons();
         nav.Controls.AddRange(new Control[]{previous,pageLabel,next,before,undoButton,redoButton,compare,metadataButton,cropButton,straightenButton,wbButton,caButton,spotButton,localButton,histogramButton}); panel.Controls.Add(nav,0,1);
@@ -4703,6 +4719,8 @@ sealed class SakiPhotoEditorForm : SakiWindow
     }
     protected override bool ProcessCmdKey(ref Message msg,Keys keyData)
     {
+        if(keyData==(Keys.Control|Keys.S)){SaveAdjustments(true);return true;}
+        if(keyData==(Keys.Control|Keys.O)){LoadAdjustments(false);return true;}
         if(keyData==(Keys.Control|Keys.Z)){MoveHistory(-1);return true;}
         if(keyData==(Keys.Control|Keys.Y)||keyData==(Keys.Control|Keys.Shift|Keys.Z)){MoveHistory(1);return true;}
         if(keyData==Keys.I){ToggleMetadata();return true;}
@@ -4779,8 +4797,9 @@ sealed class SakiPhotoEditorForm : SakiWindow
         hueRange.Items.AddRange(new object[]{"Master","Red","Yellow","Green","Cyan","Blue","Magenta"});hueRange.SelectedIndex=0;AddRow(stack,hueRange,25);
         AddRow(stack,hueShift,23);AddRow(stack,hueSat,23);AddRow(stack,hueLight,23);AddRow(stack,hueOverlap,23);
         AddRow(stack,Heading("Advanced adjustments"),18);
-        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) AddRow(stack,slider,23);
+        foreach(SakiPhotoSlider slider in new[]{temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,natureDetails,noiseReduction}) AddRow(stack,slider,23);
         tips.SetToolTip(hdr,"Single-image HDR look: tonal compression and local detail. Not true HDR capture.");
+        tips.SetToolTip(natureDetails,"Adaptive multiscale luminance detail: water, foliage, clouds and night skies. Does not synthesize missing detail.");
         tips.SetToolTip(sharpness,"Luminance sharpening; preserves alpha. Full-resolution output uses the native pixel grid.");
     }
     void ArrangeControls()
@@ -4826,7 +4845,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         hueShift.ValueChanged += delegate { StoreHue(); }; hueSat.ValueChanged += delegate { StoreHue(); };hueLight.ValueChanged += delegate { StoreHue(); };
         hueOverlap.ValueChanged += delegate { QueueRender(); };
         strength.Enabled=false;
-        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure,temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,noiseReduction}) s.ValueChanged += delegate { QueueRender(); };
+        foreach(SakiPhotoSlider s in new[]{strength,gamma,brightness,contrast,saturation,exposure,temperature,highlights,shadows,vibrance,hdr,sharpness,clarity,dehaze,natureDetails,noiseReduction}) s.ValueChanged += delegate { QueueRender(); };
         black.ValueChanged += delegate { if(!updating&&black.Value>=white.Value)white.Value=black.Value+1;QueueRender(); };
         white.ValueChanged += delegate { if(!updating&&white.Value<=black.Value)black.Value=white.Value-1;QueueRender(); };
         curve.CurveChanged += delegate { QueueRender(); };
@@ -4858,7 +4877,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {
         return new SakiPhotoSettings { Retouch=new Dictionary<string,SakiRetouchRecipe>(retouch,StringComparer.OrdinalIgnoreCase),Geometry=new Dictionary<string,SakiGeometry>(geometry,StringComparer.OrdinalIgnoreCase),Colorizations=new Dictionary<string,SakiColorRecipe>(colorizations,StringComparer.OrdinalIgnoreCase),Preset=selectedPreset,Lut=selectedLut,UseGpu=gpu.Checked,Strength=strength.Value/100.0,Black=black.Value,White=white.Value,Gamma=gamma.Value/10.0,
             Brightness=brightness.Value,Contrast=contrast.Value,Saturation=saturation.Value,Exposure=exposure.Value/10.0,Curves=buildCurves?curve.Snapshot():null,FloatCurves=buildCurves&&paths.Exists(SakiRaw.IsRaw)?curve.SnapshotFloat():null,
-            Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,Clarity=clarity.Value,Dehaze=dehaze.Value,NoiseReduction=noiseReduction.Value,
+            Temperature=temperature.Value,Highlights=highlights.Value,Shadows=shadows.Value,Vibrance=vibrance.Value,Hdr=hdr.Value,Sharpness=sharpness.Value,Clarity=clarity.Value,Dehaze=dehaze.Value,NatureDetails=natureDetails.Value,NoiseReduction=noiseReduction.Value,
             Grain=photogramGrain,Vignette=photogramVignette,Bloom=photogramBloom,FilmIso=filmIso,GrainSize=grainSize,GrainRoughness=grainRoughness,Hue=(int[])hueValues.Clone(),HueSat=(int[])hueSatValues.Clone(),HueLight=(int[])hueLightValues.Clone(),HueOverlap=hueOverlap.Value };
     }
     void SetPreset(SakiPhotoPreset p,SakiCube lut)
@@ -4870,7 +4889,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {
         CommitHistory();updating=true;
         try { SetPreset(null,null);strength.Value=100;black.Value=0;white.Value=255;gamma.Value=10;brightness.Value=contrast.Value=saturation.Value=exposure.Value=0;curve.ResetAll();
-            temperature.Value=highlights.Value=shadows.Value=vibrance.Value=hdr.Value=sharpness.Value=clarity.Value=dehaze.Value=noiseReduction.Value=0;
+            temperature.Value=highlights.Value=shadows.Value=vibrance.Value=hdr.Value=sharpness.Value=clarity.Value=dehaze.Value=natureDetails.Value=noiseReduction.Value=0;
             photogramGrain=photogramVignette=photogramBloom=0;filmIso=400;grainSize=35;grainRoughness=50;
             Array.Clear(hueValues,0,7);Array.Clear(hueSatValues,0,7);Array.Clear(hueLightValues,0,7);hueRange.SelectedIndex=0;hueRangeIndex=0;hueShift.Value=hueSat.Value=hueLight.Value=hueOverlap.Value=0; }
         finally { updating=false; }
@@ -4914,7 +4933,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
             else {tile.Image=thumbCache.TryGet(tile.Key);tile.Cached=tile.Image!=null;}
             tiles.Add(tile);captions[i].Text=Path.GetFileName(path);
         }
-        selectionLabel.Text="Loading previews...";
+        selectionLabel.Text="Loading previews...";saveXmp.Enabled=loadXmp.Enabled=false;
         colorize.Enabled=false;cropButton.Enabled=false;straightenButton.Enabled=false;wbButton.Enabled=caButton.Enabled=spotButton.Enabled=localButton.Enabled=false;metadata.SetPath(null);RefreshHistogram();
         var worker=new System.ComponentModel.BackgroundWorker {WorkerSupportsCancellation=true};
         pageWorker=worker;
@@ -4948,7 +4967,9 @@ sealed class SakiPhotoEditorForm : SakiWindow
             if(preferredTile>=0&&preferredTile<count&&originals[preferredTile]!=null)activeTile=preferredTile;
             int last=Math.Min(paths.Count,(page+1)*9);
             pageLabel.Text=(page*9+1)+"-"+last+" / "+paths.Count;previous.Enabled=page>0;next.Enabled=last<paths.Count;
-            UpdateSelection();RenderPreviews();
+            UpdateSelection();
+            if(!initialXmpChecked){initialXmpChecked=true;if(paths.Count==1&&activeTile>=0&&File.Exists(SakiEditXmp.Sidecar(paths[0])))LoadAdjustments(true);}
+            RenderPreviews();
         };
         worker.RunWorkerAsync();
     }
@@ -4964,6 +4985,8 @@ sealed class SakiPhotoEditorForm : SakiWindow
         cropButton.Enabled=straightenButton.Enabled=wbButton.Enabled=caButton.Enabled=spotButton.Enabled=localButton.Enabled=colorize.Enabled;
         if(activeTile>=0&&rawOriginals[activeTile]!=null){gpu.Text="RAW: CPU";tips.SetToolTip(gpu,"RAW uses Float32 CPU multicore; OpenCL is available for conventional images.");}
         else {gpu.Text=gpu.Checked?"GPU (Auto)":"CPU only";tips.SetToolTip(gpu,"Use OpenCL GPU when available; uncheck for CPU multicore only.");}
+        saveXmp.Enabled=!pageLoading;
+        loadXmp.Enabled=colorize.Enabled&&File.Exists(SakiEditXmp.Sidecar(paths[page*9+activeTile]));
         colorize.Text=colorize.Enabled&&colorizations.ContainsKey(paths[page*9+activeTile])?"Edit Colorization":"Smart Colorization";
         RefreshMetadata();UpdateComparison();RefreshHistogram();
         selectionLabel.Text=activeTile<0?"No preview available on this page.":originals[activeTile]==null?"Selected photo could not be decoded.":"Preset sample: "+Path.GetFileName(paths[page*9+activeTile])+"  |  Click to select; double-click photo to enlarge.";
@@ -5039,7 +5062,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
             black.Value=h.Black;white.Value=h.White;gamma.Value=(int)Math.Round(h.Gamma*10);
             brightness.Value=h.Brightness;contrast.Value=h.Contrast;saturation.Value=h.Saturation;exposure.Value=(int)Math.Round(h.Exposure*10);
             temperature.Value=h.Temperature;highlights.Value=h.Highlights;shadows.Value=h.Shadows;vibrance.Value=h.Vibrance;hdr.Value=h.Hdr;
-            sharpness.Value=h.Sharpness;clarity.Value=h.Clarity;dehaze.Value=h.Dehaze;noiseReduction.Value=h.NoiseReduction;
+            sharpness.Value=h.Sharpness;clarity.Value=h.Clarity;dehaze.Value=h.Dehaze;natureDetails.Value=h.NatureDetails;noiseReduction.Value=h.NoiseReduction;
             Array.Copy(h.Hue,hueValues,7);Array.Copy(h.HueSat,hueSatValues,7);Array.Copy(h.HueLight,hueLightValues,7);
             hueShift.Value=hueValues[hueRangeIndex];hueSat.Value=hueSatValues[hueRangeIndex];hueLight.Value=hueLightValues[hueRangeIndex];hueOverlap.Value=h.HueOverlap;
             curve.RestorePoints(state.Points);gpu.Checked=h.UseGpu;
@@ -5089,6 +5112,10 @@ sealed class SakiPhotoEditorForm : SakiWindow
     void BrowsePresets()
     {
         if(activeTile<0||originals[activeTile]==null){MessageBox.Show(this,"Select a readable preview image first.",Text,MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+        if(!lutLibraryLoaded){
+            try{SakiLutLibrary.RefreshWithProgress(importedLuts);lutLibraryLoaded=true;}
+            catch(Exception ex){MessageBox.Show(this,"LUT library: "+ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+        }
         CommitHistory();historyPaused=true;SakiPhotoSettings original=Snapshot();bool originalBefore=before.Checked;
         try {
             using(Bitmap sample=PresetSample())
@@ -5099,6 +5126,35 @@ sealed class SakiPhotoEditorForm : SakiWindow
             }
         }catch(Exception ex){RestoreLook(original,originalBefore);MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);}
         finally{historyPaused=false;CommitHistory();}
+    }
+    bool SaveAdjustments(bool confirm)
+    {
+        if(closed||pageLoading)return false;
+        if(confirm&&paths.Count>1&&MessageBox.Show(this,"Save the current adjustments for all "+paths.Count+" photos? Existing SAKI recipes will be replaced.","SAKI | Save XMP",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return false;
+        var state=new SakiHistoryState(Snapshot(false),curve.CapturePoints());var failures=new List<string>();int saved=0;
+        Program.ExecutarComProgresso("SAKI | Save XMP",paths.Count,delegate(Action<int,string> report){
+            int done=0;
+            foreach(string path in paths){
+                report(done,"Saving: "+Path.GetFileName(path));
+                try{SakiEditXmp.Save(path,state);saved++;}catch(Exception ex){failures.Add(path+": "+ex.Message);}
+                report(++done,"Processed: "+Path.GetFileName(path));
+            }
+        });
+        if(confirm||failures.Count>0)Program.MostrarRelatorioLote("SAKI | Save XMP","Saved adjustment recipes: "+saved+" / "+paths.Count+". Original photos were not modified.",failures);
+        UpdateSelection();return failures.Count==0;
+    }
+    void LoadAdjustments(bool initial)
+    {
+        if(closed||pageLoading||activeTile<0||originals[activeTile]==null)return;
+        string path=paths[page*9+activeTile];if(!File.Exists(SakiEditXmp.Sidecar(path)))return;
+        string prompt=initial?"Restore the saved XMP adjustments?":"Restore the selected photo's XMP adjustments?";
+        if(paths.Count>1)prompt+=" Global adjustments will affect the entire batch. Local edits of other photos are retained.";
+        if(MessageBox.Show(this,prompt,"SAKI | Load XMP",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+        CommitHistory();var previousState=new SakiHistoryState(Snapshot(false),curve.CapturePoints());
+        try{
+            var loaded=SakiEditXmp.Load(path,previousState,importedLuts);
+            RestoreHistory(loaded);CommitHistory();QueueRender();
+        }catch(Exception ex){RestoreHistory(previousState);QueueRender();MessageBox.Show(this,ex.Message,"SAKI | Load XMP",MessageBoxButtons.OK,MessageBoxIcon.Error);}
     }
     void CopyFilmSettings(SakiPhotoSettings look)
     {
@@ -5167,7 +5223,7 @@ sealed class SakiHistoryState
 {
     internal readonly SakiPhotoSettings Settings;internal readonly PointF[][] Points;
     internal SakiHistoryState(SakiPhotoSettings settings,PointF[][] points){Settings=settings;Points=points;}
-    static int[] Values(SakiPhotoSettings s){return new[]{s.UseGpu?1:0,(int)Math.Round(s.Strength*100),(int)Math.Round(s.Gamma*10),s.Black,s.White,s.Brightness,s.Contrast,s.Saturation,(int)Math.Round(s.Exposure*10),s.Temperature,s.Highlights,s.Shadows,s.Vibrance,s.Hdr,s.Sharpness,s.Clarity,s.Dehaze,s.NoiseReduction,s.Grain,s.Vignette,s.Bloom,s.GrainSize,s.GrainRoughness,s.FilmIso,s.HueOverlap};}
+    static int[] Values(SakiPhotoSettings s){return new[]{s.UseGpu?1:0,(int)Math.Round(s.Strength*100),(int)Math.Round(s.Gamma*10),s.Black,s.White,s.Brightness,s.Contrast,s.Saturation,(int)Math.Round(s.Exposure*10),s.Temperature,s.Highlights,s.Shadows,s.Vibrance,s.Hdr,s.Sharpness,s.Clarity,s.Dehaze,s.NatureDetails,s.NoiseReduction,s.Grain,s.Vignette,s.Bloom,s.GrainSize,s.GrainRoughness,s.FilmIso,s.HueOverlap};}
     static bool Equal<T>(T[] a,T[] b)
     {
         if(a.Length!=b.Length)return false;
@@ -5727,6 +5783,11 @@ sealed class SakiPhotoPresetForm : SakiWindow
     readonly Label selectedLook=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,AutoEllipsis=true};
     readonly Label galleryInfo=new Label {Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft};
     readonly Button import=new Button {Text="Import .cube...",Dock=DockStyle.Fill};
+    readonly Button refreshLuts=new Button {Text="Refresh LUTs",Dock=DockStyle.Fill};
+    readonly LinkLabel moreLuts=new LinkLabel {Text="Get more LUTs",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter};
+    readonly LinkLabel lutCredits=new LinkLabel {Text="Credits",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty};
+    readonly ComboBox lutCategory=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill};
+    bool updatingCategories;
     readonly SakiPhotoSlider gramVignette=new SakiPhotoSlider("Vignette",0,100,0,1);
     readonly SakiPhotoSlider gramGrain=new SakiPhotoSlider("Film grain",0,100,0,1);
     readonly SakiPhotoSlider gramBloom=new SakiPhotoSlider("Bloom",0,100,0,1);
@@ -5782,9 +5843,14 @@ sealed class SakiPhotoPresetForm : SakiWindow
     }
     Control BuildGalleryBar()
     {
-        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,130));
-        bar.Controls.Add(galleryInfo,0,0);bar.Controls.Add(import,1,0);return bar;
+        TableLayoutPanel bar=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=5,RowCount=2,Margin=Padding.Empty};
+        bar.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
+        bar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        foreach(int width in new[]{155,120,110,120})bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
+        bar.Controls.Add(lutCredits,4,0);
+        bar.Controls.Add(galleryInfo,0,1);bar.Controls.Add(lutCategory,1,1);bar.Controls.Add(import,2,1);
+        bar.Controls.Add(refreshLuts,3,1);bar.Controls.Add(moreLuts,4,1);return bar;
     }
     Control BuildFooter()
     {
@@ -5800,6 +5866,10 @@ sealed class SakiPhotoPresetForm : SakiWindow
     {
         tabs.SelectedIndexChanged += delegate {if(ready)ChangeTab();};
         import.Click += delegate {ImportLuts();};
+        refreshLuts.Click += delegate {RefreshLibrary();};
+        moreLuts.LinkClicked += delegate {OpenLutWebsite();};
+        lutCredits.LinkClicked += delegate {OpenLutCredits();};
+        lutCategory.SelectedIndexChanged += delegate {if(ready&&!updatingCategories&&tabs.SelectedIndex==3)RebuildGallery();};
         foreach(SakiPhotoSlider slider in new[]{gramVignette,gramGrain,gramBloom,gramSize,gramRoughness})slider.ValueChanged += delegate {FilmChanged();};
         iso.SelectedIndexChanged += delegate {FilmChanged();};
         refresh.Tick += delegate {refresh.Stop();RefreshThumbnails();};
@@ -5810,7 +5880,14 @@ sealed class SakiPhotoPresetForm : SakiWindow
     {
         refresh.Stop();bool photo=tabs.SelectedIndex==0;
         root.GetControlFromPosition(0,1).Visible=photo;root.RowStyles[1].Height=photo?110:0;
-        import.Visible=tabs.SelectedIndex==3;RebuildGallery();
+        bool cube=tabs.SelectedIndex==3;
+        import.Visible=refreshLuts.Visible=moreLuts.Visible=lutCredits.Visible=lutCategory.Visible=cube;
+        TableLayoutPanel bar=(TableLayoutPanel)galleryInfo.Parent;
+        root.RowStyles[3].Height=cube?55:33;
+        bar.RowStyles[0].Height=cube?22:0;
+        int column=1;
+        foreach(int width in new[]{155,120,110,120})bar.ColumnStyles[column++].Width=cube?width:0;
+        if(cube)UpdateLutCategories();RebuildGallery();
     }
     void FilmChanged()
     {
@@ -5830,7 +5907,9 @@ sealed class SakiPhotoPresetForm : SakiWindow
         refresh.Stop();ClearTiles();grid.SuspendLayout();
         try {
             if(tabs.SelectedIndex==3) {
-                foreach(SakiCube lut in luts)AddTile(null,lut);
+                string category=lutCategory.SelectedItem as string;
+                foreach(SakiCube lut in luts)
+                    if(lutCategory.SelectedIndex<=0||String.Equals(category,lut.Category,StringComparison.OrdinalIgnoreCase))AddTile(null,lut);
             } else {
                 foreach(SakiPhotoPreset preset in Presets)AddTile(preset,null);
             }
@@ -5858,7 +5937,7 @@ sealed class SakiPhotoPresetForm : SakiWindow
     void UpdateGalleryInfo()
     {
         string count=tabs.SelectedIndex==3?" LUTs":" filters";
-        galleryInfo.Text=tiles.Count==0?"No LUTs imported":tiles.Count+count+(pending.Count>0?" | Loading previews: "+(tiles.Count-pending.Count)+" / "+tiles.Count:"");
+        galleryInfo.Text=tiles.Count==0?"No LUTs found":tiles.Count+count+(pending.Count>0?" | Loading previews: "+(tiles.Count-pending.Count)+" / "+tiles.Count:"");
     }
     SakiPhotoSettings Recipe(SakiPhotoPreset p,SakiCube lut)
     {
@@ -5893,27 +5972,57 @@ sealed class SakiPhotoPresetForm : SakiWindow
         settings.Preset=p;settings.Lut=lut;if((p!=null||lut!=null)&&settings.Strength==0)settings.Strength=1;
         UpdateSelectedLook();NotifyLook();
     }
+    void UpdateLutCategories()
+    {
+        string previous=lutCategory.SelectedItem as string;
+        var categories=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(SakiCube lut in luts)categories.Add(lut.Category);
+        updatingCategories=true;
+        try {
+            lutCategory.Items.Clear();lutCategory.Items.Add("All categories");
+            foreach(string category in categories)lutCategory.Items.Add(category);
+            int selected=previous==null?-1:lutCategory.Items.IndexOf(previous);
+            lutCategory.SelectedIndex=Math.Max(0,selected);
+        }finally{updatingCategories=false;}
+    }
+    void OpenLutCredits()
+    {
+        string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SAKI_LUTS","luts_credits.txt");
+        try {
+            if(!File.Exists(path))throw new FileNotFoundException("Place luts_credits.txt in the SAKI_LUTS folder.",path);
+            using(var process=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path){UseShellExecute=true})){}
+        }catch(Exception ex){MessageBox.Show(this,"Could not open LUT credits: "+ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    }
+    void OpenLutWebsite()
+    {
+        try{using(var process=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://cubelut.com/"){UseShellExecute=true})){} }
+        catch(Exception ex){MessageBox.Show(this,"Could not open CubeLUT: "+ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);}
+    }
+    void RefreshLibrary()
+    {
+        refresh.Stop();thumbnailTimer.Stop();
+        try{SakiLutLibrary.RefreshWithProgress(luts);}
+        catch(Exception ex){MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Error);}
+        finally{UpdateLutCategories();RebuildGallery();}
+    }
     void ImportLuts()
     {
         using(OpenFileDialog dlg=new OpenFileDialog {Filter="Cube LUT (*.cube)|*.cube",Multiselect=true,CheckFileExists=true,Title="Import color lookup tables"}) {
             if(dlg.ShowDialog(this)!=DialogResult.OK)return;
-            List<string> errors=new List<string>();int initial=luts.Count;
-            foreach(string path in dlg.FileNames) {
-                if(luts.Count>=32){errors.Add("Maximum 32 imported LUTs per editor session.");break;}
-                try {
-                    SakiCube lut=SakiCube.Load(path);long memory=lut.MemoryBytes;foreach(SakiCube old in luts)memory+=old.MemoryBytes;
-                    if(memory>128L*1024*1024)throw new InvalidDataException("Imported LUT memory limit reached (128 MB).");
-                    luts.Add(lut);
-                } catch(Exception ex){errors.Add(Path.GetFileName(path)+": "+ex.Message);}
-            }
-            if(luts.Count>initial) {
-                // Append new LUTs without rebuilding existing tiles or losing the scroll position.
-                grid.SuspendLayout();
-                try {foreach(SakiCube lut in luts.GetRange(initial,luts.Count-initial))AddTile(null,lut);}
-                finally {grid.ResumeLayout(true);}
-                RefreshThumbnails();
-            }
-            if(errors.Count>0)Program.MostrarRelatorioLote("SAKI | LUT import","Some LUTs could not be imported.",errors);
+            refresh.Stop();thumbnailTimer.Stop();
+            var errors=new List<string>();string[] files=dlg.FileNames;
+            try{
+                Program.ExecutarComProgresso("SAKI | Import LUTs",files.Length,delegate(Action<int,string> report){
+                    int done=0;
+                    foreach(string path in files){
+                        report(done,"Importing: "+Path.GetFileName(path));
+                        try{SakiLutLibrary.Import(path,luts);}catch(Exception ex){errors.Add(Path.GetFileName(path)+": "+ex.Message);}
+                        report(++done,"Processed: "+Path.GetFileName(path));
+                    }
+                });
+            }catch(Exception ex){errors.Add(ex.Message);}
+            finally{UpdateLutCategories();RebuildGallery();}
+            if(errors.Count>0)Program.MostrarRelatorioLote("SAKI | LUT import","Some LUTs could not be loaded.",errors);
         }
     }
     protected override void Dispose(bool disposing)
@@ -5927,6 +6036,8 @@ sealed class SakiPhotoPresetForm : SakiWindow
 sealed class SakiCube
 {
     internal readonly string Name;
+    internal string LibraryId;
+    internal string Category="Uncategorized";
     internal long MemoryBytes {get{return (long)data.Length*4;}}
     readonly int size; readonly bool is3D; readonly float[] data;
     readonly double[] domainMin,domainMax;
@@ -5958,10 +6069,10 @@ sealed class SakiCube
             throw new InvalidDataException("Invalid LUT number: "+value);
         return v;
     }
-    internal static SakiCube Load(string path)
+    internal static SakiCube Load(string path,string displayName=null)
     {
         if(new FileInfo(path).Length>128L*1024*1024)throw new InvalidDataException("LUT exceeds 128 MB.");
-        string name=Path.GetFileNameWithoutExtension(path);int n=0,count=0;bool three=false;
+        string name=displayName??SakiLutLibrary.DisplayName(path);int n=0,count=0;bool three=false;
         double[] min={0,0,0},max={1,1,1};float[] values=null;
         foreach(string raw in File.ReadLines(path)) {
             string line=raw.Trim();if(line.Length==0||line[0]=='#')continue;
@@ -7063,6 +7174,11 @@ sealed class SakiColorGrid
         sensitivity=4f+(100-protection)*.48f;
         Fill(source,marks); BuildEdges();
     }
+    internal SakiColorGrid(int w,int h,float[][] values,int protection)
+    {
+        W=w;H=h;Y=values[0];Red=values[1];Blue=values[2];Fixed=new bool[Y.Length];
+        east=south=diagonal=opacity=new float[0];sensitivity=4f+(100-protection)*.48f;
+    }
     void Fill(SakiColorPlane source,int[] marks)
     {
         int[] count=new int[Y.Length],seeds=new int[Y.Length];
@@ -7701,6 +7817,132 @@ sealed class SakiRawFrame
     }
 }
 
+
+// Shared multiscale luminance enhancement. Original neighbours are retained in
+// overlapping bands; the RAW path never quantizes RGB or duplicates the frame.
+static class SakiNatureDetails
+{
+    const int BandRows=32;
+    sealed class Band
+    {
+        internal readonly int Width,Height,Halo;
+        internal readonly float[] Luma,Alpha;
+        readonly int fine,medium,coarse;
+        readonly float strength;
+        internal Band(Size size,int amount,bool alpha)
+        {
+            Width=size.Width;Height=size.Height;strength=Math.Max(0,Math.Min(100,amount))/100f;
+            float scale=Math.Max(1f,Math.Min(4f,Math.Max(Width,Height)/1600f));
+            fine=Math.Max(1,(int)Math.Round(scale));medium=3*fine;coarse=8*fine;Halo=coarse;
+            int length=checked((Math.Min(BandRows,Height)+2*Halo)*Width);
+            Luma=new float[length];if(alpha)Alpha=new float[length];
+        }
+        internal void Run(Action<int,int> read,Action<int,int> write)
+        {
+            int capacity=Math.Min(BandRows,Height)+2*Halo;
+            for(int row=0;row<capacity;row++)ReadClamped(read,row-Halo,row);
+            for(int start=0;start<Height;start+=BandRows){
+                int first=start,rows=Math.Min(BandRows,Height-first);
+                System.Threading.Tasks.Parallel.For(0,rows,SakiRawEngine.Options(),delegate(int row){write(first+row,row+Halo);});
+                if(first+rows>=Height)break;
+                // Retain original pixels on both sides of the next band boundary.
+                int keep=capacity-rows,offset=checked(rows*Width),count=checked(keep*Width);
+                Array.Copy(Luma,offset,Luma,0,count);
+                if(Alpha!=null)Array.Copy(Alpha,offset,Alpha,0,count);
+                for(int row=keep;row<capacity;row++)ReadClamped(read,first+rows+row-Halo,row);
+            }
+        }
+        void ReadClamped(Action<int,int> read,int y,int row)
+        {read(Math.Max(0,Math.Min(Height-1,y)),row*Width);}
+        float NeighbourWeight(int index,float center,float sigma)
+        {
+            float d=(Luma[index]-center)/sigma;
+            return (Alpha==null?1f:Alpha[index])/(1f+d*d);
+        }
+        float Detail(int x,int row,int radius,float center,float sigma)
+        {
+            int left=Math.Max(0,x-radius),right=Math.Min(Width-1,x+radius);
+            int top=(row-radius)*Width,mid=row*Width,bottom=(row+radius)*Width;
+            float sum=0,weight=0;
+            Accumulate(top+x,center,sigma,2,ref sum,ref weight);
+            Accumulate(bottom+x,center,sigma,2,ref sum,ref weight);
+            Accumulate(mid+left,center,sigma,2,ref sum,ref weight);
+            Accumulate(mid+right,center,sigma,2,ref sum,ref weight);
+            Accumulate(top+left,center,sigma,1,ref sum,ref weight);
+            Accumulate(top+right,center,sigma,1,ref sum,ref weight);
+            Accumulate(bottom+left,center,sigma,1,ref sum,ref weight);
+            Accumulate(bottom+right,center,sigma,1,ref sum,ref weight);
+            return sum/(weight+4f);
+        }
+        void Accumulate(int i,float center,float sigma,float spatial,ref float sum,ref float weight)
+        {
+            float w=spatial*NeighbourWeight(i,center,sigma);sum+=(center-Luma[i])*w;weight+=w;
+        }
+        static float Soft(float value,float threshold)
+        {return value>threshold?value-threshold:value < -threshold?value+threshold:0f;}
+        internal float Shift(int x,int row)
+        {
+            int i=row*Width+x;float v=Luma[i];if(Alpha!=null&&Alpha[i]==0)return 0;
+            // Fine-scale noise gate is stronger in dark regions. The medium
+            // and coarse responses reveal structures without a hard edge mask.
+            float noise=.003f+.005f*(1-v)*(1-v);
+            float a=Soft(Detail(x,row,fine,v,.055f),noise);
+            float b=Soft(Detail(x,row,medium,v,.085f),noise*.65f);
+            float c=Soft(Detail(x,row,coarse,v,.12f),noise*.4f);
+            float protection=Math.Min(1f,Math.Min(v*12f,(1-v)*12f));
+            float shift=strength*protection*(.95f*a+.8f*b+.55f*c);
+            return Math.Max(-.11f,Math.Min(.11f,shift));
+        }
+    }
+    // Limit the luminance offset using RGB headroom, rather than clipping
+    // channels independently (which could change their relative differences).
+    static float SafeShift(float r,float g,float b,float shift)
+    {
+        float low=Math.Min(r,Math.Min(g,b)),high=Math.Max(r,Math.Max(g,b));
+        return Math.Max(-low,Math.Min(1f-high,shift));
+    }
+    internal static void ApplyRaw(SakiRawFrame frame,int amount)
+    {
+        if(amount<=0)return;
+        Band band=new Band(new Size(frame.Width,frame.Height),amount,false);
+        band.Run(delegate(int y,int offset){
+            int source=y*frame.Width*3;
+            for(int x=0;x<frame.Width;x++)band.Luma[offset+x]=frame.LumaAt(source+x*3);
+        },delegate(int y,int row){
+            int start=y*frame.Width*3;
+            for(int x=0;x<frame.Width;x++){
+                int i=start+x*3;float d=SafeShift(frame.Pixels[i],frame.Pixels[i+1],frame.Pixels[i+2],band.Shift(x,row));
+                for(int c=0;c<3;c++)frame.Pixels[i+c]=SakiRawFrame.Clip(frame.Pixels[i+c]+d);
+            }
+        });
+    }
+    internal static void ApplyBitmap(BitmapData data,Size size,int amount)
+    {
+        if(amount<=0)return;
+        Band band=new Band(size,amount,true);int bytes=checked(size.Width*4);
+        byte[] input=new byte[bytes];
+        var outputRows=new byte[Math.Min(BandRows,size.Height)][];
+        for(int row=0;row<Math.Min(BandRows,size.Height);row++)outputRows[row]=new byte[bytes];
+        band.Run(delegate(int y,int offset){
+            Marshal.Copy(IntPtr.Add(data.Scan0,checked(y*data.Stride)),input,0,bytes);
+            for(int x=0;x<size.Width;x++){
+                int i=x*4;band.Luma[offset+x]=SakiRawFrame.Luma(input[i+2]/255f,input[i+1]/255f,input[i]/255f);
+                band.Alpha[offset+x]=input[i+3]/255f;
+            }
+        },delegate(int y,int row){
+            byte[] pixels=outputRows[row-band.Halo];IntPtr target=IntPtr.Add(data.Scan0,checked(y*data.Stride));
+            Marshal.Copy(target,pixels,0,bytes);
+            for(int x=0;x<size.Width;x++){
+                int i=x*4;if(pixels[i+3]==0)continue;
+                float d=SafeShift(pixels[i+2]/255f,pixels[i+1]/255f,pixels[i]/255f,band.Shift(x,row));
+                int delta=(int)Math.Round(d*255f);
+                for(int c=0;c<3;c++)pixels[i+c]=(byte)Math.Max(0,Math.Min(255,pixels[i+c]+delta));
+            }
+            Marshal.Copy(pixels,0,target,bytes);
+        });
+    }
+}
+
 // High precision implementation of the existing Cinema controls. All image
 // buffers are float, and interpolated tables are not quantized to bytes.
 sealed class SakiRawEngine
@@ -7767,6 +8009,7 @@ sealed class SakiRawEngine
         System.Threading.Tasks.Parallel.For(0,frame.Height,Options(),delegate(int y){RenderRow(frame,y);});
         if(s.NoiseReduction!=0)Denoise(frame);
         if(s.Hdr!=0||s.Sharpness!=0||s.Clarity!=0||s.Dehaze!=0)Detail(frame);
+        if(s.NatureDetails!=0)SakiNatureDetails.ApplyRaw(frame,s.NatureDetails);
         if(s.Grain!=0||s.Vignette!=0||s.Bloom!=0)Film(frame);
         SakiRetouchEngine.ApplyRaw(frame,edit,false);
     }
@@ -8971,4 +9214,280 @@ sealed class SakiRetouchDialog:SakiWindow
         if(!finished&&job.Revision!=requested&&!refresh.Enabled)RefreshImage();
     }
     protected override void Dispose(bool disposing){if(disposing&&!finished){finished=true;refresh.Stop();refresh.Dispose();if(!renderWorker.IsBusy)renderWorker.Dispose();}base.Dispose(disposing);}
+}
+
+// Portable LUT library: stable content IDs and no dependency on the import path.
+static class SakiLutLibrary
+{
+    const int MaxCount=128;
+    const long MaxMemory=128L*1024*1024;
+    const string ImportedCategory="User Imported";
+    static string Folder {get{return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"SAKI_LUTS");}}
+    static string Hash(string path)
+    {
+        if(new FileInfo(path).Length>MaxMemory)throw new InvalidDataException("LUT exceeds 128 MB.");
+        using(var sha=System.Security.Cryptography.SHA256.Create())using(var input=File.OpenRead(path))
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
+    }
+    static bool ValidId(string id)
+    {
+        if(String.IsNullOrEmpty(id)||id.Length<70||id.Length>220||id[64]!='_'||id!=Path.GetFileName(id)||!id.EndsWith(".cube",StringComparison.OrdinalIgnoreCase))return false;
+        foreach(char c in id.Substring(0,64))if("0123456789abcdef".IndexOf(c)<0)return false;
+        return id.IndexOfAny(Path.GetInvalidFileNameChars())<0;
+    }
+    internal static string DisplayName(string path)
+    {
+        string name=Path.GetFileName(path);return Path.GetFileNameWithoutExtension(ValidId(name)?name.Substring(65):name);
+    }
+    static string ContentId(string path,string hash)
+    {
+        string name=DisplayName(path);if(name.Length>100)name=name.Substring(0,100);
+        if(name.Length==0)name="LUT";
+        return hash+"_"+name+".cube";
+    }
+    static string CategoryOf(string path)
+    {
+        string parent=Path.GetDirectoryName(path),root=Folder;
+        if(String.Equals(parent,root,StringComparison.OrdinalIgnoreCase))return ValidId(Path.GetFileName(path))?ImportedCategory:"Uncategorized";
+        string relative=parent.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+        int separator=relative.IndexOfAny(new[]{Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar});
+        return separator<0?relative:relative.Substring(0,separator);
+    }
+    static List<string> LibraryFiles(List<string> errors)
+    {
+        var files=new List<string>();if(!Directory.Exists(Folder))return files;
+        var pending=new Stack<string>();pending.Push(Folder);
+        while(pending.Count>0){
+            string directory=pending.Pop();
+            try{
+                foreach(string file in Directory.GetFiles(directory,"*.cube"))
+                    if((File.GetAttributes(file)&FileAttributes.ReparsePoint)==0&&String.Equals(Path.GetExtension(file),".cube",StringComparison.OrdinalIgnoreCase))files.Add(file);
+                foreach(string child in Directory.GetDirectories(directory))
+                    if((File.GetAttributes(child)&FileAttributes.ReparsePoint)==0)pending.Push(child);
+            }catch(Exception ex){errors.Add(directory+": "+ex.Message);}
+        }
+        files.Sort(StringComparer.OrdinalIgnoreCase);return files;
+    }
+    static string CheckedHash(string file)
+    {
+        string hash=Hash(file),name=Path.GetFileName(file);
+        if(ValidId(name)&&hash!=name.Substring(0,64))throw new InvalidDataException("Stored LUT has changed: "+DisplayName(file));
+        return hash;
+    }
+    static SakiCube Find(List<SakiCube> list,string hash)
+    {return list.Find(x=>ValidId(x.LibraryId)&&x.LibraryId.StartsWith(hash+"_",StringComparison.Ordinal));}
+    static SakiCube Read(string path,string hash)
+    {
+        SakiCube lut=SakiCube.Load(path);
+        if(CheckedHash(path)!=hash)throw new IOException("LUT changed while loading.");
+        lut.LibraryId=ContentId(path,hash);lut.Category=CategoryOf(path);return lut;
+    }
+    static void Add(List<SakiCube> list,SakiCube lut)
+    {
+        if(list.Count>=MaxCount)throw new InvalidDataException("Maximum 128 loaded LUTs per editor session.");
+        long memory=lut.MemoryBytes;foreach(SakiCube old in list)memory+=old.MemoryBytes;
+        if(memory>MaxMemory)throw new InvalidDataException("Loaded LUT memory limit reached (128 MiB).");
+        list.Add(lut);
+    }
+    static string FindFile(string hash)
+    {
+        foreach(string file in LibraryFiles(new List<string>())){
+            string name=Path.GetFileName(file);
+            if(ValidId(name)&&!name.StartsWith(hash+"_",StringComparison.Ordinal))continue;
+            try{if(CheckedHash(file)==hash)return file;}
+            catch(Exception ex){System.Diagnostics.Trace.TraceWarning("LUT lookup: "+file+": "+ex.Message);}
+        }
+        return null;
+    }
+    internal static void Import(string path,List<SakiCube> list)
+    {
+        string hash=Hash(path);SakiCube known=Find(list,hash);
+        string existing=FindFile(hash);
+        if(existing!=null){if(known==null)Add(list,Read(existing,hash));return;}
+        string id=ContentId(path,hash),folder=Path.Combine(Folder,ImportedCategory);
+        Directory.CreateDirectory(folder);
+        string dest=Path.Combine(folder,id),tmp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
+        try{
+            File.Copy(path,tmp,false);
+            if(Hash(tmp)!=hash)throw new IOException("LUT changed while importing.");
+            SakiCube lut=SakiCube.Load(tmp,DisplayName(id));
+            lut.LibraryId=id;lut.Category=ImportedCategory;
+            if(known==null)Add(list,lut);
+            try{File.Move(tmp,dest);}catch{if(known==null)list.Remove(lut);throw;}
+            if(known!=null)known.Category=ImportedCategory;
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal static SakiCube Resolve(string id,List<SakiCube> list)
+    {
+        if(!ValidId(id))throw new InvalidDataException("Invalid stored LUT identifier.");
+        string hash=id.Substring(0,64);SakiCube known=Find(list,hash);if(known!=null)return known;
+        string file=FindFile(hash);
+        if(file==null)throw new FileNotFoundException("Missing LUT in SAKI_LUTS: "+DisplayName(id));
+        SakiCube lut=Read(file,hash);Add(list,lut);return lut;
+    }
+    internal static void RefreshWithProgress(List<SakiCube> list)
+    {
+        var errors=new List<string>();
+        if(!Directory.Exists(Folder)){list.Clear();return;}
+        Program.ExecutarComProgresso("SAKI | LUT library",100,delegate(Action<int,string> report){
+            report(0,"Scanning SAKI_LUTS...");
+            List<string> files=LibraryFiles(errors);var updated=new List<SakiCube>();int done=0;
+            foreach(string file in files){
+                report(files.Count==0?0:100*done/files.Count,"Loading: "+DisplayName(file));done++;
+                if(updated.Count>=MaxCount){errors.Add("Maximum 128 LUTs loaded; remaining files were kept on disk.");break;}
+                try{
+                    string hash=CheckedHash(file);if(Find(updated,hash)!=null)continue;
+                    SakiCube lut=Find(list,hash);
+                    if(lut==null)lut=Read(file,hash);
+                    Add(updated,lut);lut.Category=CategoryOf(file);
+                }catch(Exception ex){errors.Add(DisplayName(file)+": "+ex.Message);}
+            }
+            list.Clear();list.AddRange(updated);report(100,"LUT library updated.");
+        });
+        if(errors.Count>0)Program.MostrarRelatorioLote("SAKI | LUT library","Some stored LUTs were not loaded.",errors);
+    }
+}
+
+// An XMP packet with a versioned private recipe property. Separate from the
+// descriptive metadata sidecar, so ExifTool and other editors cannot replace it.
+static class SakiEditXmp
+{
+    const string Rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#",Ns="https://github.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI/ns/adjustments/1.0/",Meta="adobe:ns:meta/";
+    const int MaxPacket=64*1024*1024;
+    internal static string Sidecar(string path){return Path.GetFullPath(path)+".saki.xmp";}
+    static InvalidDataException Bad(){return new InvalidDataException("Invalid or unsupported SAKI XMP recipe.");}
+    internal static void Save(string path,SakiHistoryState state)
+    {
+        if(!File.Exists(path))throw new FileNotFoundException("Source photograph not found.",path);
+        string target=Sidecar(path),tmp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            byte[] data=Encode(path,state);
+            if(data.Length>MaxPacket/2)throw new InvalidDataException("SAKI recipe is too large.");
+            using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                using(var x=System.Xml.XmlWriter.Create(stream,new System.Xml.XmlWriterSettings{Encoding=new UTF8Encoding(false),Indent=true,CloseOutput=false})){
+                    x.WriteStartElement("x","xmpmeta",Meta);x.WriteStartElement("rdf","RDF",Rdf);
+                    x.WriteStartElement("rdf","Description",Rdf);x.WriteAttributeString("rdf","about",Rdf,"");
+                    x.WriteElementString("saki","Recipe",Ns,Convert.ToBase64String(data));
+                    x.WriteEndElement();x.WriteEndElement();x.WriteEndElement();
+                }stream.Flush(true);
+            }
+            if(File.Exists(target))File.Replace(tmp,target,null);else File.Move(tmp,target);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal static SakiHistoryState Load(string path,SakiHistoryState previous,List<SakiCube> luts)
+    {
+        string file=Sidecar(path);if(new FileInfo(file).Length>MaxPacket)throw Bad();
+        var doc=new System.Xml.XmlDocument();doc.XmlResolver=null;
+        using(var reader=System.Xml.XmlReader.Create(file,new System.Xml.XmlReaderSettings{DtdProcessing=System.Xml.DtdProcessing.Prohibit,XmlResolver=null,MaxCharactersInDocument=MaxPacket}))doc.Load(reader);
+        var nodes=doc.GetElementsByTagName("Recipe",Ns);if(nodes.Count!=1)throw Bad();
+        byte[] data=Convert.FromBase64String(nodes[0].InnerText);if(data.Length>MaxPacket/2)throw Bad();
+        using(var stream=new MemoryStream(data,false))using(var r=new BinaryReader(stream,Encoding.UTF8)){
+            int version=r.ReadInt32();if(version!=1&&version!=2)throw Bad();
+            SakiPhotoSettings h=ReadSettings(r,version);PointF[][] points=ReadCurves(r);
+            h.Geometry=new Dictionary<string,SakiGeometry>(previous.Settings.Geometry,StringComparer.OrdinalIgnoreCase);
+            h.Retouch=new Dictionary<string,SakiRetouchRecipe>(previous.Settings.Retouch,StringComparer.OrdinalIgnoreCase);
+            h.Colorizations=new Dictionary<string,SakiColorRecipe>(previous.Settings.Colorizations,StringComparer.OrdinalIgnoreCase);
+            h.Geometry.Remove(path);h.Retouch.Remove(path);h.Colorizations.Remove(path);
+            ReadPhoto(r,path,h);
+            string lut=r.ReadString();if(stream.Position!=stream.Length)throw Bad();
+            if(lut.Length>0)h.Lut=SakiLutLibrary.Resolve(lut,luts);
+            if(h.Preset!=null&&h.Lut!=null)throw Bad();
+            return new SakiHistoryState(h,points);
+        }
+    }
+    static byte[] Encode(string path,SakiHistoryState state)
+    {
+        using(var stream=new MemoryStream())using(var w=new BinaryWriter(stream,Encoding.UTF8)){
+            w.Write(2);WriteSettings(w,state.Settings);WriteCurves(w,state.Points);WritePhoto(w,path,state.Settings);
+            if(state.Settings.Lut!=null&&String.IsNullOrEmpty(state.Settings.Lut.LibraryId))throw new InvalidDataException("Import the selected LUT into SAKI_LUTS before saving.");
+            w.Write(state.Settings.Lut==null?"":state.Settings.Lut.LibraryId);w.Flush();return stream.ToArray();
+        }
+    }
+    static void WriteSettings(BinaryWriter w,SakiPhotoSettings h)
+    {
+        w.Write(h.Preset==null?"":h.Preset.Name);w.Write(h.UseGpu);w.Write(h.Strength);w.Write(h.Gamma);w.Write(h.Exposure);
+        foreach(int v in new[]{h.Black,h.White,h.Brightness,h.Contrast,h.Saturation,h.Temperature,h.Highlights,h.Shadows,h.Vibrance,h.Hdr,h.Sharpness,h.Clarity,h.Dehaze,h.NoiseReduction,h.Grain,h.Vignette,h.Bloom,h.GrainSize,h.GrainRoughness,h.FilmIso,h.HueOverlap})w.Write(v);
+        foreach(int[] a in new[]{h.Hue,h.HueSat,h.HueLight})foreach(int v in a)w.Write(v);
+        w.Write(h.NatureDetails);
+    }
+    static SakiPhotoSettings ReadSettings(BinaryReader r,int version)
+    {
+        var h=new SakiPhotoSettings();string preset=r.ReadString();
+        if(preset.Length>0){foreach(var group in new[]{SakiPhotoPresets.Instagram,SakiPhotoPresets.Cinema,SakiPhotoPresets.Analog}){h.Preset=Array.Find(group,p=>p.Name==preset);if(h.Preset!=null)break;}if(h.Preset==null)throw new InvalidDataException("Unknown saved preset: "+preset);}
+        h.UseGpu=r.ReadBoolean();h.Strength=Range(r.ReadDouble(),0,1);h.Gamma=Range(r.ReadDouble(),.2,3);h.Exposure=Range(r.ReadDouble(),-4,4);
+        h.Black=Int(r,0,254);h.White=Int(r,1,255);h.Brightness=Int(r,-100,100);h.Contrast=Int(r,-100,100);h.Saturation=Int(r,-100,100);
+        h.Temperature=Int(r,-100,100);h.Highlights=Int(r,-100,100);h.Shadows=Int(r,-100,100);h.Vibrance=Int(r,-100,100);
+        h.Hdr=Int(r,0,100);h.Sharpness=Int(r,0,100);h.Clarity=Int(r,-100,100);h.Dehaze=Int(r,0,100);h.NoiseReduction=Int(r,0,100);
+        h.Grain=Int(r,0,100);h.Vignette=Int(r,0,100);h.Bloom=Int(r,0,100);h.GrainSize=Int(r,0,100);h.GrainRoughness=Int(r,0,100);h.FilmIso=Int(r,1,100000);h.HueOverlap=Int(r,0,100);
+        for(int i=0;i<7;i++)h.Hue[i]=Int(r,-180,180);for(int i=0;i<7;i++)h.HueSat[i]=Int(r,-100,100);for(int i=0;i<7;i++)h.HueLight[i]=Int(r,-100,100);
+        h.NatureDetails=version>=2?Int(r,0,100):0;
+        return h;
+    }
+    static int Int(BinaryReader r,int min,int max){int v=r.ReadInt32();if(v<min||v>max)throw Bad();return v;}
+    static double Range(double v,double min,double max){if(Double.IsNaN(v)||Double.IsInfinity(v)||v<min||v>max)throw Bad();return v;}
+    static float F(BinaryReader r,float min,float max){return (float)Range(r.ReadSingle(),min,max);}
+    static void Point(BinaryWriter w,PointF p){w.Write(p.X);w.Write(p.Y);}
+    static PointF Point(BinaryReader r){return new PointF(F(r,0,1),F(r,0,1));}
+    static void WriteCurves(BinaryWriter w,PointF[][] curves){foreach(PointF[] curve in curves){w.Write(curve.Length);foreach(PointF p in curve)Point(w,p);}}
+    static PointF[][] ReadCurves(BinaryReader r)
+    {
+        var curves=new PointF[4][];
+        for(int c=0;c<4;c++){
+            var points=new PointF[Int(r,2,1024)];float last=-1;
+            for(int i=0;i<points.Length;i++){PointF p=Point(r);if(p.X<=last)throw Bad();points[i]=p;last=p.X;}
+            if(points[0].X!=0||last!=1)throw Bad();curves[c]=points;
+        }return curves;
+    }
+    static void WritePhoto(BinaryWriter w,string path,SakiPhotoSettings h)
+    {
+        SakiGeometry g;bool geo=h.Geometry.TryGetValue(path,out g);w.Write(geo);
+        if(geo){w.Write(g.Angle);w.Write(g.Crop.X);w.Write(g.Crop.Y);w.Write(g.Crop.Width);w.Write(g.Crop.Height);}
+        SakiRetouchRecipe t;bool ret=h.Retouch.TryGetValue(path,out t);w.Write(ret);if(ret)WriteRetouch(w,t);
+        SakiColorRecipe color;bool hasColor=h.Colorizations.TryGetValue(path,out color);w.Write(hasColor);if(hasColor)WriteColor(w,path,color);
+    }
+    static void ReadPhoto(BinaryReader r,string path,SakiPhotoSettings h)
+    {
+        if(r.ReadBoolean()){
+            double angle=Range(r.ReadDouble(),-45,45);float x=F(r,0,1),y=F(r,0,1),w=F(r,.000001f,1),z=F(r,.000001f,1);
+            if(x+w>1.00001f||y+z>1.00001f)throw Bad();h.Geometry[path]=new SakiGeometry(angle,new RectangleF(x,y,w,z));
+        }
+        if(r.ReadBoolean())h.Retouch[path]=ReadRetouch(r);
+        if(r.ReadBoolean())h.Colorizations[path]=ReadColor(r,path);
+    }
+    static void WriteRetouch(BinaryWriter w,SakiRetouchRecipe t)
+    {
+        foreach(float v in new[]{t.Red,t.Green,t.Blue,t.RedScale,t.BlueScale,t.Defringe})w.Write(v);
+        w.Write(t.Spots.Count);foreach(SakiSpot spot in t.Spots){Point(w,spot.Target);Point(w,spot.Source);w.Write(spot.Radius);w.Write(spot.Feather);}
+        w.Write(t.Masks.Count);foreach(SakiMask m in t.Masks){Point(w,m.Start);Point(w,m.End);w.Write(m.Radial);foreach(float v in new[]{m.Exposure,m.Contrast,m.Saturation,m.Temperature,m.Clarity,m.Feather})w.Write(v);}
+    }
+    static SakiRetouchRecipe ReadRetouch(BinaryReader r)
+    {
+        var t=new SakiRetouchRecipe{Red=F(r,.01f,100),Green=F(r,.01f,100),Blue=F(r,.01f,100),RedScale=F(r,-.031f,.031f),BlueScale=F(r,-.031f,.031f),Defringe=F(r,0,1)};
+        int n=Int(r,0,10000);for(int i=0;i<n;i++)t.Spots.Add(new SakiSpot(Point(r),Point(r),F(r,.001f,.151f),F(r,.049f,1)));
+        n=Int(r,0,10000);for(int i=0;i<n;i++){PointF a=Point(r),b=Point(r);bool radial=r.ReadBoolean();var tone=new SakiMaskTone(F(r,-4,4),F(r,-1,1),F(r,-1,1),F(r,-1,1),F(r,-1,1),F(r,.049f,1));t.Masks.Add(new SakiMask(a,b,radial,tone));}
+        return t;
+    }
+    static void WriteColor(BinaryWriter w,string path,SakiColorRecipe color)
+    {
+        color.Validate();var info=new FileInfo(path);w.Write(info.Length);w.Write(info.LastWriteTimeUtc.Ticks);w.Write(color.Intensity);w.Write(color.Edge);
+        w.Write(color.Grid!=null);if(color.Grid!=null){w.Write(color.Grid.W);w.Write(color.Grid.H);foreach(float[] array in new[]{color.Grid.Y,color.Grid.Red,color.Grid.Blue})foreach(float v in array)w.Write(v);}
+        var marks=color.RestoreMarks();w.Write(marks.Count);foreach(SakiColorMark m in marks){w.Write(m.Color.ToArgb());w.Write(m.Radius);w.Write(m.Points.Count);foreach(Point p in m.Points){w.Write(p.X);w.Write(p.Y);}}
+    }
+    static SakiColorRecipe ReadColor(BinaryReader r,string path)
+    {
+        var source=new SakiColorSource(path);if(r.ReadInt64()!=source.Length||r.ReadInt64()!=source.LastWriteTicks)throw new IOException("Source has changed since the colorization was saved.");
+        int intensity=Int(r,0,100),edge=Int(r,0,100);SakiColorGrid grid=null;
+        if(r.ReadBoolean()){
+            int w=Int(r,1,768),h=Int(r,1,768);var values=new float[3][];
+            for(int c=0;c<3;c++){var a=new float[w*h];for(int i=0;i<a.Length;i++)a[i]=F(r,-100000,100000);values[c]=a;}
+            grid=new SakiColorGrid(w,h,values,edge);
+        }
+        var marks=new List<SakiColorMark>();int count=Int(r,0,10000),total=0;
+        for(int i=0;i<count;i++){
+            Color color=Color.FromArgb(r.ReadInt32());int radius=Int(r,1,10000),n=Int(r,1,1000000);total+=n;if(total>1000000)throw Bad();
+            var mark=new SakiColorMark(color,radius,new Point(Int(r,0,100000),Int(r,0,100000)));
+            for(int j=1;j<n;j++)mark.Points.Add(new Point(Int(r,0,100000),Int(r,0,100000)));marks.Add(mark);
+        }
+        return new SakiColorRecipe(source,grid,intensity,edge,marks);
+    }
 }
