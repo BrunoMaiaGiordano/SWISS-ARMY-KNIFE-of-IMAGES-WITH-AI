@@ -85,8 +85,8 @@ class Program
         PictureBox artwork = new PictureBox {
             Left = 16, Top = 16, Width = 224, Height = 332,
             SizeMode = PictureBoxSizeMode.Zoom,
-            BackColor = Color.FromArgb(245, 239, 248),
-            BorderStyle = BorderStyle.FixedSingle
+            BackColor = Color.Black,
+            BorderStyle = BorderStyle.None
         };
         try {
             using (Stream asset = Assembly.GetExecutingAssembly().GetManifestResourceStream("SAKI.InstallerArt")) {
@@ -97,8 +97,8 @@ class Program
         } catch (Exception ex) { avisosInstalacao.Add("Installer artwork: " + ex.Message); }
 
         Label heading = new Label {
-            Text = "SAKI-1.0 | Absolute Cinema", Left = 266, Top = 28, Width = 392, Height = 49,
-            Font = new Font("Segoe UI", 23f, FontStyle.Bold),
+            Text = "SAKI-1.0 | Absolute CINEMA!", Left = 266, Top = 28, Width = 410, Height = 49,
+            Font = new Font("Segoe UI", 18f, FontStyle.Bold),
             ForeColor = Color.FromArgb(161, 21, 72)
         };
         Label subtitle = new Label {
@@ -107,14 +107,20 @@ class Program
             Font = new Font("Segoe UI", 11f, FontStyle.Bold),
             ForeColor = Color.FromArgb(85, 26, 47)
         };
+        Label tagline = new Label {
+            Text = "Batch-edit photos, including RAW: do with us what you already do with others.", Left = 269, Top = 111,
+            Width = 390, Height = 40,
+            Font = new Font("Segoe UI", 9.5f),
+            ForeColor = Color.FromArgb(92, 78, 90)
+        };
         Label prompt = new Label {
-            Text = "Install SAKI for the current Windows user?", Left = 268, Top = 139,
+            Text = "Install SAKI for the current Windows user?", Left = 268, Top = 150,
             Width = 392, Height = 40,
             Font = new Font("Segoe UI", 10f), ForeColor = Color.FromArgb(40, 35, 40)
         };
         Label scope = new Label {
             Text = "Local setup  |  No administrator privileges required\nAdds tools to the Windows Explorer context menu.",
-            Left = 269, Top = 188, Width = 390, Height = 52,
+            Left = 269, Top = 198, Width = 390, Height = 52,
             ForeColor = Color.FromArgb(100, 91, 100)
         };
         Label author = new Label {
@@ -9428,13 +9434,19 @@ static class SakiEditXmp
     static float F(BinaryReader r,float min,float max){return (float)Range(r.ReadSingle(),min,max);}
     static void Point(BinaryWriter w,PointF p){w.Write(p.X);w.Write(p.Y);}
     static PointF Point(BinaryReader r){return new PointF(F(r,0,1),F(r,0,1));}
-    static void WriteCurves(BinaryWriter w,PointF[][] curves){foreach(PointF[] curve in curves){w.Write(curve.Length);foreach(PointF p in curve)Point(w,p);}}
+    static void WriteCurves(BinaryWriter w,PointF[][] curves)
+    {
+        foreach(PointF[] curve in curves){
+            w.Write(curve.Length);
+            foreach(PointF p in curve)Point(w,p);
+        }
+    }
     static PointF[][] ReadCurves(BinaryReader r)
     {
         var curves=new PointF[4][];
         for(int c=0;c<4;c++){
-            var points=new PointF[Int(r,2,1024)];float last=-1;
-            for(int i=0;i<points.Length;i++){PointF p=Point(r);if(p.X<=last)throw Bad();points[i]=p;last=p.X;}
+            int pointCount=Int(r,2,1024);var points=new PointF[pointCount];float last=-1;int index=0;
+            while(index<pointCount){PointF p=Point(r);if(p.X<=last)throw Bad();points[index++]=p;last=p.X;}
             if(points[0].X!=0||last!=1)throw Bad();curves[c]=points;
         }return curves;
     }
@@ -9479,7 +9491,12 @@ static class SakiEditXmp
         int intensity=Int(r,0,100),edge=Int(r,0,100);SakiColorGrid grid=null;
         if(r.ReadBoolean()){
             int w=Int(r,1,768),h=Int(r,1,768);var values=new float[3][];
-            for(int c=0;c<3;c++){var a=new float[w*h];for(int i=0;i<a.Length;i++)a[i]=F(r,-100000,100000);values[c]=a;}
+            int sampleCount=w*h;
+            for(int c=0;c<3;c++){
+                var a=new float[sampleCount];
+                for(int i=0;i<sampleCount;i++)a[i]=F(r,-100000,100000);
+                values[c]=a;
+            }
             grid=new SakiColorGrid(w,h,values,edge);
         }
         var marks=new List<SakiColorMark>();int count=Int(r,0,10000),total=0;
