@@ -96,6 +96,19 @@ class Program
             }
         } catch (Exception ex) { avisosInstalacao.Add("Installer artwork: " + ex.Message); }
 
+        ConfigurarControlesInstalador(installForm, artwork);
+
+        DialogResult result;
+        try { result = installForm.ShowDialog(); }
+        finally {
+            if (artwork.Image != null) artwork.Image.Dispose();
+            installForm.Dispose();
+        }
+        FinalizarInstalacao(result, avisosInstalacao);
+    }
+
+    static void ConfigurarControlesInstalador(Form installForm, PictureBox artwork)
+    {
         Label heading = new Label {
             Text = "SAKI-1.0 | Absolute CINEMA!", Left = 266, Top = 28, Width = 410, Height = 49,
             Font = new Font("Segoe UI", 18f, FontStyle.Bold),
@@ -143,14 +156,6 @@ class Program
         });
         installForm.AcceptButton = btnInstall;
         installForm.CancelButton = btnCancel;
-
-        DialogResult result;
-        try { result = installForm.ShowDialog(); }
-        finally {
-            if (artwork.Image != null) artwork.Image.Dispose();
-            installForm.Dispose();
-        }
-        FinalizarInstalacao(result, avisosInstalacao);
     }
 
     static void FinalizarInstalacao(DialogResult result, List<string> avisosInstalacao)
