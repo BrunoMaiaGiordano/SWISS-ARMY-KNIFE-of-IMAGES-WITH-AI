@@ -1,0 +1,98 @@
+Sim. Considerando as alterações realizadas entre 16 e 17 de dezembro de 2026, este é o changelog consolidado do SAKI, sem incluir as funcionalidades antigas que permaneceram inalteradas.
+SAKI 1.0 — Absolute CINEMA!
+Changelog | 16–17 December 2026
+RAW Engine
+- Integração da biblioteca LibRaw.
+- Revelação RAW em RGB de 16 bits por canal.
+- Processamento interno em Float32.
+- Exportação em TIFF e PNG RGB16.
+- Carregamento assíncrono de prévias RAW.
+- Otimização do cache e do consumo de memória.
+- Otimização dos algoritmos Noise Reduction e Bloom.
+- Processamento multicore.
+Professional Editing Tools
+Ferramenta	Funcionalidade
+Split View	Comparação interativa entre original e edição.
+Crop	Recorte livre e proporcional.
+Straighten	Correção de horizonte.
+White Balance	Balanço de branco por conta-gotas.
+Chromatic Aberration	Correção de aberrações cromáticas.
+Spot Removal	Remoção de manchas por clonagem.
+Local Adjustments	Máscaras radiais e graduadas.
+Histogram	Histograma RGB.
+Undo/Redo	Histórico de até 40 estados.
+Nature Details	Realce adaptativo de texturas e detalhes naturais em múltiplas escalas.
+LUT Library
+- Biblioteca permanente de LUTs .cube.
+- Coleção inicial de 33 LUTs cinematográficos.
+- Importação múltipla de LUTs externos.
+- Capacidade para até 128 LUTs carregados, respeitando o limite de memória.
+- Organização por categorias e subpastas.
+- Detecção de duplicatas por SHA-256.
+- Atualização dinâmica da biblioteca.
+- Link Get more LUTs.
+- Link Credits, com atribuição individual dos autores.
+XMP & Non-destructive Editing
+- Salvamento persistente dos parâmetros de edição.
+- Recuperação de sessões anteriores.
+- Salvamento de curvas, máscaras, recortes, retoques e LUTs.
+- Identificação de LUTs por assinatura digital.
+- Salvamento dos ajustes durante a exportação.
+- Compatibilidade retroativa com arquivos XMP do SAKI.
+- Ausência de catálogo ou banco de dados obrigatório.
+Metadata Management
+- Leitura de EXIF, IPTC e XMP.
+- Integração com MetadataExtractor, XmpCore e ExifTool.
+- Edição de metadados.
+- Preservação de metadados nas exportações.
+- Preservação opcional das coordenadas GPS.
+- Acesso aos metadados pelo atalho I.
+- Proteção dos negativos digitais RAW.
+User Interface
+- Nova barra de ferramentas com ícones vetoriais em GDI+.
+- Identificação das ferramentas por tooltips.
+- Destaque magenta para controles ativos.
+- Remoção das molduras permanentes dos botões.
+- Correções nos mecanismos de arraste.
+- Aprimoramento das alças de recorte.
+- Correção da movimentação de máscaras e pontos de retoque.
+- Aprimoramento do Split View.
+- Padronização do ícone do SAKI nas janelas.
+Installer & Uninstaller
+- Nova identidade visual do instalador Absolute CINEMA!.
+- Substituição da gueixa pela marca oficial em preto e branco.
+- Preservação das dimensões originais da arte.
+- Arte incorporada diretamente ao executável.
+- Desinstalador com interface gráfica em inglês.
+- Preservação dos arquivos pessoais durante a desinstalação.
+Code Quality
+- Revisão do gerenciamento de recursos nativos.
+- Otimização das alocações de memória.
+- Revisão dos tratamentos de exceções.
+- Correção da advertência CS0108.
+- Correção de laços indexados.
+- Revisão das rotinas de serialização XMP.
+- Refatoração da rotina do instalador.
+- Correção de advertências do ScanAI Slop.
+- Preservação da arquitetura de código-fonte único.
+SAKI 1.0 em números
+94
+Presets fotográficos nativos
+33
+LUTs adicionais
+127
+Presets e LUTs disponíveis
+10
+Novas ferramentas de edição
+32-bit
+Precisão interna Float32
+~9.500
+Linhas de código C#
+95/100
+Melhor pontuação confirmada no ScanAI Slop
+GPL v3
+Software livre
+
+A última revisão CLEAN-V2 ainda precisa ter sua pontuação e compilação confirmadas.
+
+O grande salto desta atualização é a transformação do Absolute CINEMA! em um ambiente completo de edição fotográfica não destrutiva, com revelação RAW, gradação cinematográfica, retoques localizados e recuperação persistente de sessões — sem abandonar a proposta portátil do SAKI e sua integração com o Windows Explorer.

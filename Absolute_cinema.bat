@@ -1,0 +1,1 @@
+SAKI-1.0-Absolute_Cinema.exe -photoedit
