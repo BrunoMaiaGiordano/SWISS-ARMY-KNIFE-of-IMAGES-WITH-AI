@@ -126,7 +126,7 @@ internal sealed class PdfViewerForm : SakiWindow
         }
         catch
         {
-            LiberarPdf();
+            Dispose();
             throw;
         }
     }
@@ -149,7 +149,9 @@ internal sealed class PdfViewerForm : SakiWindow
             if (pag == IntPtr.Zero) throw new InvalidDataException(SakiText.CouldNotReadThePage);
             double pageW = PdfiumNative.FPDF_GetPageWidth(pag);
             double pageH = PdfiumNative.FPDF_GetPageHeight(pag);
-            if (pageW <= 0 || pageH <= 0) throw new InvalidDataException(SakiText.InvalidPageDimensions);
+            if (pageW <= 0 || pageH <= 0 || double.IsNaN(pageW) || double.IsNaN(pageH) ||
+                double.IsInfinity(pageW) || double.IsInfinity(pageH))
+                throw new InvalidDataException(SakiText.InvalidPageDimensions);
 
             int larguraUtil = Math.Max(100, area.ClientSize.Width - 24);
             int alturaUtil = Math.Max(100, area.ClientSize.Height - 24);
@@ -271,14 +273,23 @@ internal sealed class PdfViewerForm : SakiWindow
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
-    protected override void OnFormClosed(FormClosedEventArgs e)
+    protected override void Dispose(bool disposing)
     {
-        atrasoResize.Stop();
-        Image antiga = tela.Image;
-        tela.Image = null;
-        if (antiga != null) antiga.Dispose();
-        LiberarPdf();
-        base.OnFormClosed(e);
+        try
+        {
+            if (disposing)
+            {
+                if (atrasoResize != null) atrasoResize.Dispose();
+                if (tela != null && !tela.IsDisposed)
+                {
+                    Image antiga = tela.Image;
+                    tela.Image = null;
+                    if (antiga != null) antiga.Dispose();
+                }
+                LiberarPdf();
+            }
+        }
+        finally { base.Dispose(disposing); }
     }
 
     private void LiberarPdf()

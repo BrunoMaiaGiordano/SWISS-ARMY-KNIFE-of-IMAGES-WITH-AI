@@ -7,6 +7,7 @@ using System.Windows.Forms;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Text;
 
 internal sealed class SakiRealEsrgan
 {
@@ -114,26 +115,25 @@ internal sealed class SakiRealEsrgan
         };
         worker.RunWorkerCompleted += delegate(object sender, RunWorkerCompletedEventArgs e) {
             progressForm.Close();
-            string message = completed + SakiText.ImageSSavedAsNewPng;
-            if (e.Cancelled) message += SakiText.OperationCancelled;
-            if (e.Error != null) message += "\n\n" + e.Error.Message;
+            var message = new StringBuilder().Append(completed).Append(SakiText.ImageSSavedAsNewPng);
+            if (e.Cancelled) message.Append(SakiText.OperationCancelled);
+            if (e.Error != null) message.Append("\n\n").Append(e.Error.Message);
             if (failures.Count > 0) {
-                message += SakiText.Failed2 + failures.Count;
-                for (int i = 0; i < Math.Min(4, failures.Count); i++) message += "\n" + failures[i];
+                message.Append(SakiText.Failed2).Append(failures.Count);
+                for (int i = 0; i < Math.Min(4, failures.Count); i++) message.Append('\n').Append(failures[i]);
             }
-            MessageBox.Show(message, SakiText.SakiAiResize, MessageBoxButtons.OK,
+            MessageBox.Show(message.ToString(), SakiText.SakiAiResize, MessageBoxButtons.OK,
                 failures.Count == 0 && e.Error == null ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         };
         progressForm.Shown += delegate { worker.RunWorkerAsync(); };
-        progressForm.ShowDialog();
-        progressForm.Dispose();
+        try { progressForm.ShowDialog(); }
+        finally { worker.Dispose(); progressForm.Dispose(); }
     }
 
     bool ProcessarImagem(string original, BackgroundWorker worker)
     {
         string temporario = null;
-        string destino = null;
-        bool sucesso = false;
+        string stage = null;
         try {
             if (!File.Exists(original)) throw new FileNotFoundException(SakiText.InputNotFound, original);
             string ext = Path.GetExtension(original).ToLowerInvariant();
@@ -149,11 +149,12 @@ internal sealed class SakiRealEsrgan
             string suffix = anime ? "anime" : "photo";
             string dir = Path.GetDirectoryName(original);
             string name = baseName + "_SR" + escala + "x_" + suffix;
-            destino = Path.Combine(dir, name + ".png");
-            for (int n = 2; File.Exists(destino); n++) {
-                destino = Path.Combine(dir, name + "_" + n + ".png");
-            }
-            string args = "-i \"" + entrada + "\" -o \"" + destino + "\" -n " + modelo +
+            string destino = Path.Combine(dir, name + ".png");
+            // Reserve a private output before starting the external engine.
+            string pending = Path.Combine(dir, ".saki-" + Guid.NewGuid().ToString("N") + ".png");
+            using (var reservation = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                stage = pending;
+            string args = "-i \"" + entrada + "\" -o \"" + stage + "\" -n " + modelo +
                           " -s " + escala + " -m \"" + modelDir + "\" -f png";
             ProcessStartInfo psi = new ProcessStartInfo {
                 FileName = executavel, Arguments = args, WorkingDirectory = ferramenta,
@@ -161,15 +162,17 @@ internal sealed class SakiRealEsrgan
                 WindowStyle = ProcessWindowStyle.Hidden
             };
             if (!IniciarMotor(psi, worker)) return false;
-            if (!File.Exists(destino) || new FileInfo(destino).Length == 0)
+            if (worker.CancellationPending) return false;
+            if (!File.Exists(stage) || new FileInfo(stage).Length == 0)
                 throw new IOException(SakiText.AiToolDidNotProduceA);
+            SakiOutput.MoverConversaoSemSobrescrever(stage, destino);
+            stage = null;
             completed++;
-            sucesso = true;
         }
         catch (Exception ex) { failures.Add(Path.GetFileName(original) + ": " + ex.Message); }
         finally {
             SakiOutput.LimparTemporario(temporario, failures);
-            if (!sucesso) SakiOutput.LimparTemporario(destino, failures);
+            SakiOutput.LimparTemporario(stage, failures);
         }
         return true;
     }

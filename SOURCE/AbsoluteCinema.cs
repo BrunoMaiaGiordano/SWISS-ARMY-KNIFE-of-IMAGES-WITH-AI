@@ -2629,26 +2629,32 @@ sealed class SakiToolIcon:Control
             using(var pen=new Pen(ink,1.95f)){
                 pen.StartCap=pen.EndCap=System.Drawing.Drawing2D.LineCap.Round;
                 pen.LineJoin=System.Drawing.Drawing2D.LineJoin.Round;
-                if(symbol==Symbol.Pan){
+                switch(symbol){
+                case Symbol.Pan:
                     g.TranslateTransform(12,12);
                     for(int i=0;i<4;i++){
                         g.DrawLine(pen,0,0,0,-10);
                         g.DrawLines(pen,new[]{new PointF(-3,-7),new PointF(0,-10),new PointF(3,-7)});
                         g.RotateTransform(90);
                     }
-                }else if(symbol==Symbol.Wand){
+                    break;
+                case Symbol.Wand:
                     g.DrawPolygon(pen,new[]{new PointF(2,19),new PointF(14,7),new PointF(17,10),new PointF(5,22)});
                     g.DrawLine(pen,11,10,14,13);pen.Width=1.55f;
                     g.DrawLine(pen,14,2,14,4);g.DrawLine(pen,20,4,18,6);g.DrawLine(pen,20,10,22,10);
                     g.DrawLine(pen,8,3,10,5);g.DrawLine(pen,18,15,20,17);g.DrawLine(pen,6,8,8,8);
-                }else if(symbol==Symbol.PaintBrush){
+                    break;
+                case Symbol.PaintBrush:
                     g.DrawPolygon(pen,new[]{new Point(8,13),new Point(19,2),new Point(22,5),new Point(12,16)});
                     g.DrawBezier(pen,8,13,2,13,6,19,2,21);
                     g.DrawBezier(pen,2,21,7,22,12,21,12,16);
-                }else if(symbol==Symbol.Erase){
+                    break;
+                case Symbol.Erase:
                     g.DrawPolygon(pen,new[]{new Point(2,14),new Point(14,2),new Point(22,10),new Point(12,20),new Point(8,20)});
                     g.DrawLine(pen,7,9,15,17);g.DrawLine(pen,12,20,22,20);
-                }else if(symbol==Symbol.FocusPoint||symbol==Symbol.Info){
+                    break;
+                case Symbol.FocusPoint:
+                case Symbol.Info:
                     g.DrawEllipse(pen,3,3,18,18);
                     if(symbol==Symbol.Info){g.DrawLine(pen,12,11,12,17);g.DrawLine(pen,12,7,12,7.7f);}
                     else{
@@ -2656,22 +2662,28 @@ sealed class SakiToolIcon:Control
                         g.DrawLine(pen,1,12,5,12);g.DrawLine(pen,19,12,23,12);
                         g.DrawLine(pen,12,1,12,5);g.DrawLine(pen,12,19,12,23);
                     }
-                }else if(symbol==Symbol.Previous||symbol==Symbol.Next){
+                    break;
+                case Symbol.Previous:
+                case Symbol.Next:
                     int dx=symbol==Symbol.Previous?1:-1;
                     g.DrawLines(pen,new[]{new Point(12+3*dx,5),new Point(12-4*dx,12),new Point(12+3*dx,19)});
-                }else if(symbol==Symbol.Expand){
+                    break;
+                case Symbol.Expand:
                     g.TranslateTransform(12,12);
                     for(int i=0;i<4;i++){
                         g.DrawLines(pen,new[]{new Point(3,-9),new Point(9,-9),new Point(9,-3)});
                         g.RotateTransform(90);
                     }
-                }else if(symbol==Symbol.Close){
+                    break;
+                case Symbol.Close:
                     g.DrawLine(pen,5,5,19,19);g.DrawLine(pen,5,19,19,5);
-                }else{
+                    break;
+                default:
                     g.DrawEllipse(pen,2.5f,2.5f,14,14);
                     pen.Width=2.8f;g.DrawLine(pen,15,15,21,21);
                     pen.Width=1.7f;g.DrawLine(pen,6.2f,9.5f,12.8f,9.5f);
                     if(symbol==Symbol.ZoomIn)g.DrawLine(pen,9.5f,6.2f,9.5f,12.8f);
+                    break;
                 }
             }
         }finally{g.Restore(save);}
@@ -8583,12 +8595,16 @@ sealed class SakiRetouchDialog:SakiWindow
                 maskToggle=Tick(SakiText.ShowMaskOverlay,canvas.ShowMask);
                 maskToggle.CheckedChanged+=delegate{viewVersion++;canvas.ShowMask=maskToggle.Checked;canvas.InvalidateMask();Queue();};
             }
-            if(mode==SakiRetouchMode.WhiteBalance)status.Text=SakiText.ClickANeutralGrayOrWhite;
-            else if(mode==SakiRetouchMode.Aberration)BuildAberration();
-            else if(mode==SakiRetouchMode.Spot)BuildSpot();
-            else if(mode==SakiRetouchMode.RedEye)BuildEyes();
-            else if(canvas.UsesBrush)BuildBrush();
-            else BuildLocal();
+            switch(mode){
+                case SakiRetouchMode.WhiteBalance:status.Text=SakiText.ClickANeutralGrayOrWhite;break;
+                case SakiRetouchMode.Aberration:BuildAberration();break;
+                case SakiRetouchMode.Spot:BuildSpot();break;
+                case SakiRetouchMode.RedEye:BuildEyes();break;
+                default:
+                    if(canvas.UsesBrush)BuildBrush();
+                    else BuildLocal();
+                    break;
+            }
             if(mode!=SakiRetouchMode.Spot&&(items!=null||mode==SakiRetouchMode.LensBlur)){
                 var guides=Tick(SakiText.ShowGuides,true);
                 if(optionsRow!=null)optionsRow.Controls.Add(guides);
@@ -9894,8 +9910,7 @@ sealed class SakiColorizeForm : SakiWindow
         Add(stack,ButtonRow(ActionButton("Brush",delegate{SetInk(selectedInk);}),ActionButton("Eraser",delegate{canvas.Ink=Color.Empty;ink.Text=SakiText.EraserActive;ink.BackColor=Color.White;ink.ForeColor=Color.Black;})),31);
         Add(stack,brush,28);Add(stack,intensity,28);Add(stack,edge,28);
         Add(stack,ButtonRow(ActionButton(SakiText.Undo,canvas.Undo),ActionButton(SakiText.Redo,canvas.Redo),ActionButton(SakiText.Reset,ResetMarks)),31);
-        // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- SakiText.Result is a localized button label, not a Task.
-        Add(stack,ButtonRow(ActionButton(SakiText.Marks,delegate{View(0);}),ActionButton("Original",delegate{View(2);}),ActionButton(SakiText.Result,delegate{View(1);})),31);
+        Add(stack,ButtonRow(ActionButton(SakiText.Marks,delegate{View(0);}),ActionButton("Original",delegate{View(2);}),ActionButton(SakiText.ColorizationResult,delegate{View(1);})),31);
         Add(stack,ActionButton(SakiText.FitImage,canvas.Fit),30);
         Add(stack,new Label{Text=SakiText.WheelZoomRightDragPan,ForeColor=Color.DimGray,TextAlign=ContentAlignment.MiddleLeft},26);
         solve.FlatAppearance.BorderSize=0;Add(stack,solve,40);
@@ -10767,12 +10782,14 @@ static class LowReview
             int byQuality=b.Score.CompareTo(a.Score);
             return byQuality!=0?byQuality:a.Index.CompareTo(b.Index);
         });
-        var best=new List<LowPhoto>();
+        var bestRaw=new List<LowPhoto>();
+        var bestOther=new List<LowPhoto>();
         var known=new Dictionary<string,LowPhoto>(StringComparer.Ordinal);
         int count=0;
         foreach(var p in rows){
             if(stop())return null;
             if((count++%32)==0)progress(86+count*13/rows.Count,SakiText.ComparingPhotos);
+            var best=SakiRaw.IsRaw(p.FileName)?bestRaw:bestOther;
             LowPhoto match;
             if(known.TryGetValue(p.Signature,out match)){
                 p.Exact=match.Keep==null;
@@ -10780,7 +10797,6 @@ static class LowReview
             }else{
                 known.Add(p.Signature,p);
                 foreach(var good in best){
-                    if(SakiRaw.IsRaw(p.FileName)!=SakiRaw.IsRaw(good.FileName))continue;
                     if(p.Similar(good)){p.Keep=good;break;}
                 }
             }
@@ -10848,12 +10864,14 @@ static class LowMove
             File.Move(original,dest);
             return dest;
         }catch(Exception ex){
-            string message=ex.Message;
+            var message=new StringBuilder(ex.Message);
             foreach(var pair in done){
                 try{File.Move(pair.Value,pair.Key);}
-                catch(Exception failed){message+=SakiText.RestoreXmpManuallyFrom+pair.Value+" : "+failed.Message;}
+                catch(Exception failed){
+                    message.Append(SakiText.RestoreXmpManuallyFrom).Append(pair.Value).Append(" : ").Append(failed.Message);
+                }
             }
-            throw new IOException(message,ex);
+            throw new IOException(message.ToString(),ex);
         }
     }
 }

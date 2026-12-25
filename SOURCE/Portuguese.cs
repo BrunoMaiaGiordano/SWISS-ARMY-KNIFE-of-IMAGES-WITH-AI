@@ -316,7 +316,7 @@
 
     #endregion
 
-    #region Absolute CINEMA!
+    #region Absolute CINEMA
 
     // Processing
     internal const string GpuDisabledByUser = "GPU desativada pelo usuário";
@@ -494,7 +494,7 @@
     internal const string PaintShortStrokesOnSkinSky = "Faça traços curtos na pele, no céu, nas roupas, na vegetação e em outras áreas.";
     internal const string EraserActive = "Eraser ativo";
     internal const string Marks = "Marcas";
-    internal const string Result = "Resultado";
+    internal const string ColorizationResult = "Resultado";
     internal const string FitImage = "Ajustar à tela";
     internal const string WheelZoomRightDragPan = "Zoom na roda | Pan com o botão direito";
     internal const string Color = "Cor ";
