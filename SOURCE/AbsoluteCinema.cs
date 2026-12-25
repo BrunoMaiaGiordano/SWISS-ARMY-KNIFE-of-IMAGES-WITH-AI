@@ -293,12 +293,20 @@ static class SakiWorkspace
         }
         return result;
     }
+    static bool AcquireRatingLock(Mutex gate)
+    {
+        try{return gate.WaitOne(3000);}
+        catch(AbandonedMutexException)
+        {
+            // WaitOne transferred ownership; Ratings validates the atomic file before writing.
+            return true;
+        }
+    }
     internal static Dictionary<string,int> Rate(List<string> files,int stars)
     {
         if(stars<0||stars>5)throw new ArgumentOutOfRangeException("stars");
         using(var gate=new Mutex(false,@"Local\SAKI_PhotoRatings")){
-            try{if(!gate.WaitOne(3000))throw new IOException(SakiText.RatingBusy);}
-            catch(AbandonedMutexException){System.Diagnostics.Trace.WriteLine("Recovered rating lock.");}
+            if(!AcquireRatingLock(gate))throw new IOException(SakiText.RatingBusy);
             try{
                 var map=Ratings();
                 foreach(string path in files)if(stars==0)map.Remove(path);else map[path]=stars;
@@ -339,8 +347,11 @@ static class SakiExplorerSelection
             var children=new IntPtr[group.Value.Count];var handles=new IntPtr[children.Length];
             IntPtr parent=Item(group.Key);
             try{
-                for(int i=0;i<children.Length;i++){
-                    handles[i]=Item(group.Value[i]);children[i]=ILFindLastID(handles[i]);
+                int index=0;
+                foreach(string file in group.Value){
+                    handles[index]=Item(file);
+                    children[index]=ILFindLastID(handles[index]);
+                    index++;
                 }
                 Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(parent,(uint)children.Length,children,0));
             }finally{
@@ -483,7 +494,7 @@ sealed class SakiStartup : SakiWindow
         Location=new Point(area.X+(area.Width-Width)/2,area.Y+(area.Height-Height)/2);
         string file=Path.Combine(Application.StartupPath,"Resources","SAKI_Splash.png");
         try{if(File.Exists(file))using(var source=Image.FromFile(file))art=new Bitmap(source);}
-        catch(Exception ex){System.Diagnostics.Trace.WriteLine(ex.Message);}
+        catch(Exception ex){System.Diagnostics.Trace.TraceWarning("Splash artwork: {0}",ex.Message);}
         var picture=new PictureBox{Dock=DockStyle.Top,Height=height,Image=art,SizeMode=PictureBoxSizeMode.Zoom};
         var cancel=new Button{Dock=DockStyle.Right,Width=98,Text=SakiText.Cancel,FlatStyle=FlatStyle.Flat,ForeColor=Color.White};
         cancel.FlatAppearance.BorderSize=0;cancel.DialogResult=DialogResult.Cancel;CancelButton=cancel;
@@ -513,6 +524,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     readonly Dictionary<string,SakiGeometry> geometry=new Dictionary<string,SakiGeometry>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string,SakiRetouchRecipe> retouch=new Dictionary<string,SakiRetouchRecipe>(StringComparer.OrdinalIgnoreCase);
     readonly List<SakiBatchFrame> history=new List<SakiBatchFrame>();
+    Icon editorIcon;
     int historyIndex=-1;bool historyPaused;
     readonly Button undoButton=new Button{Text=SakiText.Undo,Width=55,Height=30,Enabled=false};
     readonly Button redoButton=new Button{Text=SakiText.Redo,Width=55,Height=30,Enabled=false};
@@ -669,8 +681,9 @@ sealed class SakiPhotoEditorForm : SakiWindow
         initialXmpChecked=true;page=saved.Page;
         batch.SetSelection(saved.Selection,saved.Active);
         bulkSelection=true;multiSelect.Checked=saved.Multi;bulkSelection=false;
-        for(int i=0;i<paths.Count;i++){
-            var state=saved.Looks[i];batch.Looks[i]=state.Detach();
+        int index=0;
+        foreach(var state in saved.Looks){
+            batch.Looks[index++]=state.Detach();
             foreach(var pair in state.Settings.Geometry)geometry[pair.Key]=pair.Value;
             foreach(var pair in state.Settings.Retouch)retouch[pair.Key]=pair.Value;
             foreach(var pair in state.Settings.Colorizations)colorizations[pair.Key]=pair.Value;
@@ -766,11 +779,21 @@ sealed class SakiPhotoEditorForm : SakiWindow
         Rectangle work=Screen.FromPoint(Cursor.Position).WorkingArea;
         ClientSize=new Size(Math.Min(1200,Math.Max(680,work.Width-70)),Math.Min(960,Math.Max(480,work.Height-70)));
         MinimumSize=new Size(990,660);
+        WindowState=FormWindowState.Maximized;
+        LoadEditorIcon();
         BuildLayout(); WireEvents();
         batch=new SakiPhotoBatch(paths.Count,new SakiHistoryState(Snapshot(false),curve.CapturePoints()));
         if(saved!=null)RestoreSession(saved);
         CommitHistory();
         Shown+=delegate{StartEditor(saved==null||saved.Active<0?-1:saved.Active%9);};
+    }
+
+    void LoadEditorIcon()
+    {
+        string file=Path.Combine(Application.StartupPath,"AbsoluteCinema.ico");
+        if(!File.Exists(file))return;
+        try{editorIcon=new Icon(file);Icon=editorIcon;}
+        catch(Exception ex){System.Diagnostics.Trace.TraceWarning(SakiText.WindowIcon+ex.Message);}
     }
 
     #endregion
@@ -1214,6 +1237,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         if(focus<0)focus=0;
         var remaining=keep.ConvertAll(delegate(int n){return paths[n];});
         batch=batch.Subset(keep,focus);
+        // aislop-ignore-next-line ai-slop/csharp-index-loop -- Replace the history frame at the same index.
         for(int h=0;h<history.Count;h++){
             var old=history[h];
             var reduced=keep.ConvertAll(delegate(int i){return old.Looks[i];});
@@ -1942,6 +1966,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
             if(!draftWorker.IsBusy)draftWorker.Dispose();
             if(pageWorker!=null&&pageWorker.IsBusy)pageWorker.CancelAsync();if(largePreview!=null&&!largePreview.IsDisposed)largePreview.Close();timer.Stop();timer.Dispose();for(int i=0;i<9;i++)if(views[i]!=null)ClearTile(i);thumbCache.Dispose();largeCache.Dispose();rawCache.Clear();effects.Dispose();exportMenu.Dispose();if(cinemaLogo!=null)cinemaLogo.Dispose();tips.Dispose();}
         base.Dispose(disposing);
+        if(disposing&&editorIcon!=null){editorIcon.Dispose();editorIcon=null;}
     }
 
     #endregion
@@ -2330,6 +2355,7 @@ sealed class SakiPhotoBatch
     }
     internal void All(int focus)
     {
+        // aislop-ignore-next-line ai-slop/csharp-index-loop -- Write each bool array slot in place; Array.Fill is unavailable on .NET Framework 4.
         for(int i=0;i<selected.Length;i++)selected[i]=true;
         Count=selected.Length;anchor=Math.Max(0,focus);
     }
@@ -2337,10 +2363,12 @@ sealed class SakiPhotoBatch
     {
         var next=new SakiPhotoBatch(keep.Count,Looks[keep[0]]);
         next.Count=0;next.anchor=focus;
-        for(int i=0;i<keep.Count;i++){
-            next.Looks[i]=Looks[keep[i]];
-            next.selected[i]=IsSelected(keep[i]);
-            if(next.selected[i])next.Count++;
+        int destination=0;
+        foreach(int original in keep){
+            next.Looks[destination]=Looks[original];
+            next.selected[destination]=IsSelected(original);
+            if(next.selected[destination])next.Count++;
+            destination++;
         }
         if(next.Count==0)next.Select(focus,false,false);
         return next;
@@ -7127,6 +7155,7 @@ static class SakiRetouchEngine
             outer=outer*outer+.5f;
             foreach(var seed in wand.Seeds){
                 int start=Index(seed.Point),refColor=colors[start];if(refColor<0)continue;
+                // aislop-ignore-next-line ai-slop/csharp-index-loop -- Keep the color and region pixel arrays aligned by index.
                 for(int i=0;i<colors.Length;i++){
                     float d=Difference(refColor,colors[i]);
                     region[i]=d>=outer?(byte)0:d<outer*.65f?(byte)255:SakiRawFrame.Byte(Smooth((outer-d)/(.35f*outer)));
@@ -7357,6 +7386,7 @@ static class SakiRetouchEngine
             int blades=lens.Enabled?lens.Blades:0;
             for(int y=0;y<=radius;y++)chords[y]=Chord(radius,y,blades);
             rows=new double[2*radius+1][];
+            // aislop-ignore-next-line ai-slop/csharp-index-loop -- Allocate an independent row buffer for each array slot.
             for(int i=0;i<rows.Length;i++)rows[i]=new double[checked((width+1)*4)];
         }
         static int Chord(int r,int y,int blades)
@@ -9864,6 +9894,7 @@ sealed class SakiColorizeForm : SakiWindow
         Add(stack,ButtonRow(ActionButton("Brush",delegate{SetInk(selectedInk);}),ActionButton("Eraser",delegate{canvas.Ink=Color.Empty;ink.Text=SakiText.EraserActive;ink.BackColor=Color.White;ink.ForeColor=Color.Black;})),31);
         Add(stack,brush,28);Add(stack,intensity,28);Add(stack,edge,28);
         Add(stack,ButtonRow(ActionButton(SakiText.Undo,canvas.Undo),ActionButton(SakiText.Redo,canvas.Redo),ActionButton(SakiText.Reset,ResetMarks)),31);
+        // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- SakiText.Result is a localized button label, not a Task.
         Add(stack,ButtonRow(ActionButton(SakiText.Marks,delegate{View(0);}),ActionButton("Original",delegate{View(2);}),ActionButton(SakiText.Result,delegate{View(1);})),31);
         Add(stack,ActionButton(SakiText.FitImage,canvas.Fit),30);
         Add(stack,new Label{Text=SakiText.WheelZoomRightDragPan,ForeColor=Color.DimGray,TextAlign=ContentAlignment.MiddleLeft},26);
@@ -10509,6 +10540,7 @@ static class SakiEditXmp
         lens.Blades=Int(r,0,8);lens.Highlights=Int(r,0,100);
         if(lens.Background<=lens.Focus||(lens.Blades!=0&&lens.Blades!=6&&lens.Blades!=8))throw Bad();
         int remaining=SakiBrushMask.MaxPoints;
+        // aislop-ignore-next-line ai-slop/csharp-index-loop -- Restore each serialized Spot recipe to its original list position.
         for(int i=0;i<t.Spots.Count;i++){
             if(!r.ReadBoolean())continue;
             int n=Int(r,0,Math.Min(remaining,SakiSpot.MaxTrail));remaining-=n;
@@ -10534,6 +10566,7 @@ static class SakiEditXmp
     {
         if(t==null)throw Bad();
         t.Brush.Inverted=r.ReadBoolean();
+        // aislop-ignore-next-line ai-slop/csharp-index-loop -- Replace each mask in serialization order without invalidating a list enumerator.
         for(int i=0;i<t.Masks.Count;i++){
             var m=t.Masks[i];t.Masks[i]=new SakiMask(m.Start,m.End,m.Radial,m.Tone,r.ReadBoolean(),F(r,0,1));
         }
@@ -10885,17 +10918,21 @@ sealed class LowDialog:SakiWindow
     void ConfigureWorkers()
     {
         scan.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){
+            // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- DoWorkEventArgs.Result is assigned on the worker thread.
             e.Result=LowReview.Scan(files,delegate{return scan.CancellationPending;},scan.ReportProgress,issues);
         };
         scan.ProgressChanged+=Progress;relocate.ProgressChanged+=Progress;
         scan.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
             if(closing){Close();return;}
             if(e.Error!=null){MessageBox.Show(this,e.Error.Message,Text);Close();return;}
+            // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- RunWorkerCompletedEventArgs.Result is available after the worker has completed.
             Fill((List<LowPhoto>)e.Result);
         };
+        // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- DoWorkEventArgs.Result transports the preview pair; no Task is involved.
         show.DoWork+=delegate(object sender,System.ComponentModel.DoWorkEventArgs e){e.Result=new Pair((LowPhoto)e.Argument);};
         show.RunWorkerCompleted+=delegate(object sender,System.ComponentModel.RunWorkerCompletedEventArgs e){
             if(e.Error!=null){summary.Text=e.Error.Message;current=null;}
+            // aislop-ignore-next-line ai-slop/csharp-sync-over-async -- RunWorkerCompletedEventArgs.Result is read only after completion and error checking.
             else using(var loaded=(Pair)e.Result){
                 if(loaded.Item==current){
                     candidate.Image=loaded.Left;keeper.Image=loaded.Right;loaded.Left=loaded.Right=null;

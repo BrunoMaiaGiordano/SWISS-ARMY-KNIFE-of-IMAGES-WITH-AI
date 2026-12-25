@@ -798,7 +798,7 @@ internal static class SakiShellSelection
             finally
             {
                 int result = CoRevokeClassObject(cookie);
-                if (result < 0) Trace.WriteLine(Marshal.GetExceptionForHR(result));
+                if (result < 0) Trace.TraceWarning("CoRevokeClassObject failed: {0}", Marshal.GetExceptionForHR(result));
                 GC.KeepAlive(factory);
             }
         }
@@ -3497,6 +3497,7 @@ internal static class SakiPixelArt
         {
             int best = -1;
             long score = -1;
+            // aislop-ignore-next-line ai-slop/csharp-index-loop -- Retain the index of the selected box for the later palette split.
             for (int i = 0; i < boxes.Count; i++)
             {
                 PixelArtColorBox candidate = boxes[i];
@@ -3733,6 +3734,7 @@ internal static class SakiPixelArt
             }
             int best = 0, second = -1;
             double firstDistance = double.MaxValue, secondDistance = double.MaxValue;
+            // aislop-ignore-next-line ai-slop/csharp-index-loop -- Track both nearest palette indices for the dither decision.
             for (int k = 0; k < centers.Length; k++)
             {
                 double distance = ScenicDistance(value, centers[k]);
