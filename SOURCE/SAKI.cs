@@ -1175,7 +1175,7 @@ internal static partial class SakiText
 
 internal static class SakiImageIO
 {
-    internal static readonly string[] Extensions = { "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "heic", "heif", "avif" };
+    internal static readonly string[] Extensions = { "jpg", "jpeg", "jfif", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "heif", "avif" };
 
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern UIntPtr WebPEncodeBGRA(IntPtr bgra, int width, int height, int stride, float quality_factor, out IntPtr output);
@@ -1186,9 +1186,32 @@ internal static class SakiImageIO
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern void WebPFree(IntPtr ptr);
 
+    internal static bool IsModernFormat(string path)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        return extension == ".heic" || extension == ".heif" || extension == ".avif";
+    }
+
+    internal static bool IsTiff(string path)
+    {
+        string extension = Path.GetExtension(path).ToLowerInvariant();
+        return extension == ".tif" || extension == ".tiff";
+    }
+
     public static Image CarregarImagem(string caminho)
     {
         if(SakiRaw.IsRaw(caminho))return SakiRaw.Decode(caminho).Bitmap8();
+        if (IsModernFormat(caminho)) return SakiWic.Decode(caminho);
+        if (IsTiff(caminho))
+        {
+            using (var stream = File.OpenRead(caminho))
+            using (Image image = ReadTiff(stream))
+            {
+                SakiOutput.VerificarImagemEstatica(image);
+                OrientarFotoEdicao(image);
+                return new Bitmap(image);
+            }
+        }
         try
         {
             byte[] bytes = File.ReadAllBytes(caminho);
@@ -1231,7 +1254,12 @@ internal static class SakiImageIO
     internal static Image LerImagemConversao(Stream stream)
     {
         FileStream file=stream as FileStream;
-        if(file!=null&&SakiRaw.IsRaw(file.Name))return SakiRaw.Decode(file.Name).Bitmap8();
+        if (file != null)
+        {
+            if (SakiRaw.IsRaw(file.Name)) return SakiRaw.Decode(file.Name).Bitmap8();
+            if (IsModernFormat(file.Name)) return SakiWic.Decode(file.Name);
+            if (IsTiff(file.Name)) return ReadTiff(file);
+        }
         if (!EhWebPConversao(stream)) return Image.FromStream(stream, false, true);
         byte[] bytes = new byte[checked((int)stream.Length)];
         int lidos = 0;
@@ -1242,6 +1270,21 @@ internal static class SakiImageIO
             lidos += n;
         }
         return DecodificarWebP(bytes);
+    }
+
+    static Image ReadTiff(FileStream stream)
+    {
+        Image image;
+        try { image = Image.FromStream(stream, false, true); }
+        catch (ArgumentException) { return SakiWic.Decode(stream.Name); }
+        catch (ExternalException) { return SakiWic.Decode(stream.Name); }
+        catch (OutOfMemoryException) { return SakiWic.Decode(stream.Name); }
+        if (Environment.OSVersion.Platform == PlatformID.Win32NT && Image.GetPixelFormatSize(image.PixelFormat) > 32)
+        {
+            image.Dispose();
+            return SakiWic.Decode(stream.Name);
+        }
+        return image;
     }
 
     static Bitmap DecodificarWebP(byte[] bytes)
@@ -1387,6 +1430,107 @@ internal static class SakiImageIO
     }
 }
 
+// Use the installed WIC codecs instead of bundling proprietary platform codecs.
+internal static class SakiWic
+{
+    [ComImport, Guid("ec5ec8a9-c395-4314-9c77-54d7a935ff70"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Factory
+    {
+        void CreateDecoderFromFilename([MarshalAs(UnmanagedType.LPWStr)] string file,
+            IntPtr vendor, uint access, uint cache, out Decoder decoder);
+    }
+
+    [ComImport, Guid("9edde9e7-8dee-47ea-99df-e6faf2ed44bf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Decoder
+    {
+        void QueryCapability(IntPtr stream, out uint capability);
+        void Initialize(IntPtr stream, uint cache);
+        void GetContainerFormat(out Guid format);
+        void GetDecoderInfo(out IntPtr info);
+        void CopyPalette(IntPtr palette);
+        void GetMetadataQueryReader(out IntPtr reader);
+        void GetPreview(out IntPtr preview);
+        void GetColorContexts(uint count, IntPtr contexts, out uint actual);
+        void GetThumbnail(out IntPtr thumbnail);
+        void GetFrameCount(out uint count);
+        void GetFrame(uint index, out Source frame);
+    }
+
+    [ComImport, Guid("00000120-a8f2-4877-ba0a-fd2b6645fb94"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface Source
+    {
+        void GetSize(out uint width, out uint height);
+        void GetPixelFormat(out Guid format);
+        void GetResolution(out double x, out double y);
+        void CopyPalette(IntPtr palette);
+        void CopyPixels(IntPtr rectangle, uint stride, uint bytes, IntPtr buffer);
+    }
+
+    [DllImport("windowscodecs.dll", ExactSpelling = true)]
+    static extern int WICConvertBitmapSource(ref Guid format, Source source, out Source converted);
+
+    internal static Bitmap Decode(string path)
+    {
+        if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            throw new NotSupportedException(SakiText.WicCodecUnavailable);
+        Factory factory = null;
+        Decoder decoder = null;
+        Source frame = null, converted = null;
+        try
+        {
+            var clsid = new Guid("cacaf262-9370-4615-a13b-9f5539da4c0a");
+            factory = (Factory)Activator.CreateInstance(Type.GetTypeFromCLSID(clsid, true));
+            factory.CreateDecoderFromFilename(Path.GetFullPath(path), IntPtr.Zero, 0x80000000u, 0, out decoder);
+            uint count;
+            decoder.GetFrameCount(out count);
+            if (count != 1) throw new NotSupportedException(SakiText.AnimatedOrMultiFrameSourceOriginal);
+            decoder.GetFrame(0, out frame);
+            Guid bgra = new Guid("6fddc324-4e03-4bfe-b185-3d77768dc90f");
+            Guid actual;
+            frame.GetPixelFormat(out actual);
+            if (actual != bgra)
+                Marshal.ThrowExceptionForHR(WICConvertBitmapSource(ref bgra, frame, out converted));
+            return CopyBitmap(converted ?? frame);
+        }
+        catch (COMException ex) { throw new NotSupportedException(SakiText.WicCodecUnavailable + " " + ex.Message, ex); }
+        finally
+        {
+            Release(converted);
+            Release(frame);
+            Release(decoder);
+            Release(factory);
+        }
+    }
+
+    static void Release(object value)
+    {
+        if (value != null) Marshal.ReleaseComObject(value);
+    }
+
+    static Bitmap CopyBitmap(Source source)
+    {
+        uint width, height;
+        source.GetSize(out width, out height);
+        if (width == 0 || height == 0 || (ulong)width * height > 100000000UL)
+            throw new InvalidDataException(SakiText.WicImageTooLarge);
+        int w = checked((int)width), h = checked((int)height);
+        var bitmap = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        try
+        {
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, w, h),
+                ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                if (data.Stride < checked(w * 4)) throw new InvalidDataException(SakiText.WicImageTooLarge);
+                source.CopyPixels(IntPtr.Zero, (uint)data.Stride, checked((uint)((long)data.Stride * h)), data.Scan0);
+            }
+            finally { bitmap.UnlockBits(data); }
+            return bitmap;
+        }
+        catch { bitmap.Dispose(); throw; }
+    }
+}
+
 internal static class SakiOutput
 {
     internal static string MoverConversaoSemSobrescrever(string origem, string destino)
@@ -1411,7 +1555,8 @@ internal static class SakiOutput
         switch (Path.GetExtension(caminho).ToLowerInvariant())
         {
             case ".jpg": case ".jpeg": case ".jfif": return ImageFormat.Jpeg;
-            case ".png": return ImageFormat.Png;
+            case ".png": case ".heic": case ".heif": case ".avif": return ImageFormat.Png;
+            case ".tif": case ".tiff": return ImageFormat.Tiff;
             case ".gif": return ImageFormat.Gif;
             case ".bmp": return ImageFormat.Bmp;
             case ".webp": return null;
@@ -1634,10 +1779,10 @@ internal static class SakiConverter
         {
             Label lbl = new Label { Text = SakiText.ChooseTheOutputFormat, Left = 20, Top = 15, Width = 310 };
             ComboBox combo = new ComboBox { Left = 20, Top = 40, Width = 310, DropDownStyle = ComboBoxStyle.DropDownList };
-            combo.Items.AddRange(new string[] { "JPEG (.jpg)", "PNG (.png)", "GIF (.gif)", "BMP (.bmp)", "WebP (.webp)", "JFIF (.jfif)" });
+            combo.Items.AddRange(new string[] { "JPEG (.jpg)", "PNG (.png)", "GIF (.gif)", "BMP (.bmp)", "WebP (.webp)", "JFIF (.jfif)", "TIFF (.tif)" });
             bool rawOnly=arquivos.Count>0&&arquivos.TrueForAll(SakiRaw.IsRaw);
             if(rawOnly)combo.Items.AddRange(new object[]{"TIFF RGB16 (.tif)","PNG RGB16 (.png)"});
-            combo.SelectedIndex = rawOnly?6:0;
+            combo.SelectedIndex = rawOnly?7:0;
             Label info = new Label { Text = rawOnly?SakiText.RawPrecisionNote:SakiText.ConvertBackupNote, Left = 20, Top = 75, Width = 310, Height = 43 };
             Button btn = new Button { Text = SakiText.Convert, Left = 230, Top = 125, Width = 100, DialogResult = DialogResult.OK };
             Button cancel = new Button { Text = SakiText.Cancel, Left = 120, Top = 125, Width = 100, DialogResult = DialogResult.Cancel };
@@ -1646,7 +1791,7 @@ internal static class SakiConverter
             form.CancelButton = cancel;
             if (form.ShowDialog() != DialogResult.OK) return;
 
-            if(rawOnly&&combo.SelectedIndex>=6){ExecutarConversaoRaw16(arquivos,combo.SelectedIndex==6?".tif":".png");return;}
+            if(rawOnly&&combo.SelectedIndex>=7){ExecutarConversaoRaw16(arquivos,combo.SelectedIndex==7?".tif":".png");return;}
             ImageFormat formatoAlvo = ImageFormat.Jpeg;
             string extAlvo = ".jpg";
             bool converterParaWebP = false;
@@ -1657,6 +1802,7 @@ internal static class SakiConverter
                 case 3: formatoAlvo = ImageFormat.Bmp; extAlvo = ".bmp"; break;
                 case 4: converterParaWebP = true; extAlvo = ".webp"; break;
                 case 5: formatoAlvo = ImageFormat.Jpeg; extAlvo = ".jfif"; break;
+                case 6: formatoAlvo = ImageFormat.Tiff; extAlvo = ".tif"; break;
             }
 
             ExecutarConversao(arquivos, formatoAlvo, extAlvo, converterParaWebP);
@@ -1795,7 +1941,10 @@ internal static class SakiFileTools
                     SakiOutput.GravarImagemVerificada(img, Path.GetDirectoryName(arq), formato, ref temporario);
                 }
                 SakiOutput.CopiarBackup(arq);
-                File.Replace(temporario, arq, null);
+                if (SakiImageIO.IsModernFormat(arq))
+                    SakiOutput.MoverConversaoSemSobrescrever(temporario, Path.Combine(Path.GetDirectoryName(arq),
+                        Path.GetFileNameWithoutExtension(arq) + "_rotated.png"));
+                else File.Replace(temporario, arq, null);
                 temporario = null;
                 processados++;
             }
@@ -2007,7 +2156,7 @@ internal static class SakiResize
                             }
 
                         }
-                        string ext = Path.GetExtension(arq);
+                        string ext = SakiImageIO.IsModernFormat(arq) ? ".png" : Path.GetExtension(arq);
                         string pasta = Path.GetDirectoryName(arq);
                         string nomeSemExt = Path.GetFileNameWithoutExtension(arq);
                         novoNome = Path.Combine(pasta, string.Format("{0}_{1}x{2}{3}", nomeSemExt, finalW, finalH, ext));
@@ -2237,15 +2386,14 @@ sealed class SakiCollageForm : SakiWindow
         if (string.Equals(System.IO.Path.GetExtension(path), ".webp", StringComparison.OrdinalIgnoreCase))
         {
             using (Image img = SakiImageIO.CarregarImagem(path)) { action(img); }
+            return;
         }
-        else
+        using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (Image img = SakiImageIO.IsModernFormat(path) || SakiImageIO.IsTiff(path)
+            ? SakiImageIO.LerImagemConversao(stream) : Image.FromStream(stream, true, true))
         {
-            using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (Image img = Image.FromStream(stream, true, true))
-            {
-                ApplyExifOrientation(img);
-                action(img);
-            }
+            ApplyExifOrientation(img);
+            action(img);
         }
     }
     static void ApplyExifOrientation(Image image)

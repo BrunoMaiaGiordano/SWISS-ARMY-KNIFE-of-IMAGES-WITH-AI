@@ -4,6 +4,10 @@
     internal const string SessionMenu = "Sessão";
     internal const string SaveSession = "Salvar sessão";
     internal const string ResumeSession = "Abrir última sessão";
+    internal const string AddToSession = "Adicionar à sessão";
+    internal const string RemoveFromSession = "Remover da sessão";
+    internal const string NoNewPhotos = "Nenhuma foto nova compatível foi selecionada.";
+    internal const string ConfirmSessionRemoval = "Remover {0} foto(s) desta sessão? Os arquivos originais e os XMP permanecerão intactos. Os ajustes não salvos das fotos removidas serão descartados.";
     internal const string SessionSaved = "Sessão salva";
     internal const string ReplaceSession = "Abrir a última sessão salva? Alterações não salvas neste lote serão perdidas.";
     internal const string AskLast = "Abrir a última sessão salva? Escolha Não para selecionar outras fotos.";
@@ -119,6 +123,8 @@
     internal const string Close = "Fechar";
 
     // Output
+    internal const string WicCodecUnavailable = "O Windows não conseguiu decodificar esta imagem. Para HEIC/HEIF ou AVIF, instale as extensões de imagem HEIF, HEVC ou AV1 adequadas pela Microsoft Store. O original não foi alterado.";
+    internal const string WicImageTooLarge = "Dimensões inválidas ou imagem acima do limite de 100 megapixels.";
     internal const string NoEncoderAvailableForThisExtension = "Nenhum codificador disponível para esta extensão.";
     internal const string AnimatedOrMultiFrameSourceOriginal = "Arquivo animado ou com vários quadros. Original preservado.";
 
@@ -266,7 +272,7 @@
     internal const string Background = "Fundo:";
     internal const string Format = "Formato:";
     internal const string CollagePreview = "Preview da colagem";
-    internal const string ImageFilter = "Imagens|*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.webp;*.heic;*.heif;*.avif|Todos os arquivos|*.*";
+    internal const string ImageFilter = "Imagens|*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.heic;*.heif;*.avif|Todos os arquivos|*.*";
     internal const string ACollageCanContainUpTo = "A colagem aceita até 100 imagens. As demais não foram adicionadas.";
     internal const string AddAtLeastTwoImages = "Adicione pelo menos duas imagens.";
     internal const string MaximumOutput40Megapixels = "Limite de saída de 40 megapixels.";

@@ -4,6 +4,10 @@
     internal const string SessionMenu = "Session";
     internal const string SaveSession = "Save session";
     internal const string ResumeSession = "Open last session";
+    internal const string AddToSession = "Add to Session";
+    internal const string RemoveFromSession = "Remove from Session";
+    internal const string NoNewPhotos = "No new supported photos were selected.";
+    internal const string ConfirmSessionRemoval = "Remove {0} photo(s) from this session? The original files and XMP sidecars will remain untouched. Unsaved adjustments to the removed photos will be discarded.";
     internal const string SessionSaved = "Session saved";
     internal const string ReplaceSession = "Open the last saved session? Unsaved changes in this batch will be lost.";
     internal const string AskLast = "Open the last saved session? Choose No to select other photos.";
@@ -119,6 +123,8 @@
     internal const string Close = "Close";
 
     // Output
+    internal const string WicCodecUnavailable = "Windows cannot decode this image. For HEIC/HEIF or AVIF, install the appropriate HEIF, HEVC or AV1 image extensions from Microsoft Store. The original file is unchanged.";
+    internal const string WicImageTooLarge = "Invalid image dimensions or image exceeds the 100 megapixel limit.";
     internal const string NoEncoderAvailableForThisExtension = "No encoder available for this extension.";
     internal const string AnimatedOrMultiFrameSourceOriginal = "Animated or multi-frame source: original kept unchanged.";
 
@@ -266,7 +272,7 @@
     internal const string Background = "Background:";
     internal const string Format = "Format:";
     internal const string CollagePreview = "Collage preview";
-    internal const string ImageFilter = "Images|*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.webp;*.heic;*.heif;*.avif|All files|*.*";
+    internal const string ImageFilter = "Images|*.jpg;*.jpeg;*.jfif;*.png;*.gif;*.bmp;*.webp;*.tif;*.tiff;*.heic;*.heif;*.avif|All files|*.*";
     internal const string ACollageCanContainUpTo = "A collage can contain up to 100 images. Additional images were not added.";
     internal const string AddAtLeastTwoImages = "Add at least two images.";
     internal const string MaximumOutput40Megapixels = "Maximum output: 40 megapixels.";
