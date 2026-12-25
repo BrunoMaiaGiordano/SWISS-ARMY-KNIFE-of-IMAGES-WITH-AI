@@ -1,6 +1,7 @@
 ﻿internal static partial class SakiText
 {
     #region Interface and tools
+    internal const string GalleryScrollTip = "Scroll through the gallery or use the mouse wheel";
     internal const string SessionMenu = "Session";
     internal const string SaveSession = "Save session";
     internal const string ResumeSession = "Open last session";
@@ -10,7 +11,12 @@
     internal const string ConfirmSessionRemoval = "Remove {0} photo(s) from this session? The original files and XMP sidecars will remain untouched. Unsaved adjustments to the removed photos will be discarded.";
     internal const string SessionSaved = "Session saved";
     internal const string ReplaceSession = "Open the last saved session? Unsaved changes in this batch will be lost.";
-    internal const string AskLast = "Open the last saved session? Choose No to select other photos.";
+    internal const string OpenSession = "Open Session...";
+    internal const string SessionFileFilter = "SAKI Session (*.saki-session.xml)|*.saki-session.xml";
+    internal const string ReplaceWithNamedSession = "Open this session? Unsaved changes in the current batch will be lost.";
+    internal const string ConfirmSessionOverwrite = "Replace the existing session file?";
+    internal const string OpenOneSession = "Select one session file at a time.";
+    internal const string AskLast = "Open the last saved session? Choose No to select photos or another saved session.";
     internal const string MissingPhotos = "Missing photos: {0}. Continue with the remaining photos?";
     internal const string DeselectAll = "Deselect All";
     internal const string InvertSelection = "Invert Selection";

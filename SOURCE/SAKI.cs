@@ -117,7 +117,7 @@ internal static class Program
         }
         if (acao == "-photoedit" && args.Length == 1)
         {
-            if(File.Exists(SakiWorkspace.Last)){
+            if(SakiWorkspace.HasLast()){
                 var choice=MessageBox.Show(SakiText.AskLast,"SAKI | Absolute CINEMA!",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
                 if(choice==DialogResult.Cancel)return;
                 if(choice==DialogResult.Yes){
@@ -174,8 +174,15 @@ internal static class Program
     {
         try
         {
-            List<string> files = explorer ? SakiShellSelection.Receive(acao) : EscolherFotos();
+            List<string> files = explorer ? SakiShellSelection.Receive(acao) : EscolherFotos(acao=="-photoedit");
             if (files == null || files.Count == 0) return;
+            if(!explorer&&acao=="-photoedit"&&files.Exists(SakiWorkspace.IsSessionFile)){
+                if(files.Count!=1){MessageBox.Show(SakiText.OpenOneSession,"SAKI");return;}
+                var session=SakiWorkspace.ReadNamed(files[0],new List<SakiCube>());
+                if(session.Missing>0&&MessageBox.Show(String.Format(SakiText.MissingPhotos,session.Missing),"SAKI",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+                SakiWorkspace.Remember(files[0]);
+                SakiExport.AbrirJanelaEdicaoFotos(session.Files,session);return;
+            }
             if (acao == "-about") MostrarSobre();
             else ExecutarLote(acao, files);
         }
@@ -186,13 +193,13 @@ internal static class Program
         }
     }
 
-    static List<string> EscolherFotos()
+    static List<string> EscolherFotos(bool sessions=false)
     {
         var formats = new List<string>(SakiImageIO.Extensions);
         formats.AddRange(SakiRaw.Extensions);
         using (var dialog = new OpenFileDialog {
             Title = "SAKI | Absolute CINEMA!", Multiselect = true, CheckFileExists = true,
-            Filter = "SAKI|*." + string.Join(";*.", formats.ToArray()), RestoreDirectory = true
+            Filter = "SAKI|*." + string.Join(";*.", formats.ToArray())+(sessions?"|"+SakiText.SessionFileFilter:""), RestoreDirectory = true
         })
             return dialog.ShowDialog() == DialogResult.OK ? new List<string>(dialog.FileNames) : null;
     }
