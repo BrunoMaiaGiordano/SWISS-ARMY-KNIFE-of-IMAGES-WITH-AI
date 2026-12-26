@@ -226,15 +226,32 @@ static class SakiWorkspace
     }
     internal static readonly string Last=FilePath("LastSession.saki");
     static readonly string lastNamed=FilePath("LastSession.path");
-    internal const string SessionExtension=".saki-session.xml";
-    internal static string SessionDirectory
+    internal const string SessionExtension=".saki";
+    const string LegacySessionExtension=".saki-session.xml";
+    internal static string SessionDirectory(string sessionPath,IEnumerable<string> files)
     {
-        get{
-            string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"SAKI Sessions");
-            Directory.CreateDirectory(folder);return folder;
+        if(!String.IsNullOrEmpty(sessionPath)){
+            string savedFolder=Path.GetDirectoryName(Path.GetFullPath(sessionPath));
+            if(Directory.Exists(savedFolder))return savedFolder;
         }
+        foreach(string file in files){
+            string sourceFolder=Path.GetDirectoryName(Path.GetFullPath(file));
+            if(Directory.Exists(sourceFolder))return sourceFolder;
+        }
+        string folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"SAKI Sessions");
+        Directory.CreateDirectory(folder);return folder;
     }
-    internal static bool IsSessionFile(string path){return path.EndsWith(SessionExtension,StringComparison.OrdinalIgnoreCase);}
+    internal static bool IsSessionFile(string path)
+    {
+        return !String.IsNullOrEmpty(path)&&(path.EndsWith(SessionExtension,StringComparison.OrdinalIgnoreCase)||
+            path.EndsWith(LegacySessionExtension,StringComparison.OrdinalIgnoreCase));
+    }
+    internal static string NamedSessionPath(string path)
+    {
+        if(path.EndsWith(LegacySessionExtension,StringComparison.OrdinalIgnoreCase))
+            path=path.Substring(0,path.Length-LegacySessionExtension.Length);
+        return path.EndsWith(SessionExtension,StringComparison.OrdinalIgnoreCase)?path:path+SessionExtension;
+    }
     static string LastNamedPath()
     {
         if(!File.Exists(lastNamed))return null;
@@ -633,18 +650,20 @@ sealed class SakiPhotoEditorForm : SakiWindow
 {
     #region State and initialization
 
-    const int BlockSize=9, SlotCount=BlockSize*3;
+    const int BlockSize=9, InitialSlotCount=BlockSize*3;
+    int SlotCount{get{return slotPhotos.Length;}}
     readonly List<string> paths;
-    readonly int[] slotPhotos=new int[SlotCount];
-    readonly bool[] failedSlots=new bool[SlotCount];
-    readonly Rectangle[] slotBounds=new Rectangle[SlotCount];
+    int[] slotPhotos=new int[InitialSlotCount];
+    bool[] failedSlots=new bool[InitialSlotCount];
+    Rectangle[] slotBounds=new Rectangle[InitialSlotCount];
     readonly VScrollBar galleryScroll=new VScrollBar{Dock=DockStyle.Left,Visible=false};
     readonly System.Windows.Forms.Timer galleryLoadTimer=new System.Windows.Forms.Timer{Interval=85};
     Panel galleryHost;
     bool galleryReady,arrangingGallery,syncingScroll;
-    int galleryHeight=1,windowStart,windowEnd,pendingFocus=-1;
-    readonly Bitmap[] originals = new Bitmap[SlotCount];
-    readonly Bitmap[] alignedOriginals = new Bitmap[SlotCount];
+    int galleryHeight=1,windowStart,windowEnd,pendingFocus=-1,galleryJump=-1;
+    SakiGalleryGeometry galleryGeometry;
+    Bitmap[] originals = new Bitmap[InitialSlotCount];
+    Bitmap[] alignedOriginals = new Bitmap[InitialSlotCount];
     readonly Dictionary<string,SakiGeometry> geometry=new Dictionary<string,SakiGeometry>(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string,SakiRetouchRecipe> retouch=new Dictionary<string,SakiRetouchRecipe>(StringComparer.OrdinalIgnoreCase);
     List<SakiBatchFrame> history=new List<SakiBatchFrame>();
@@ -663,8 +682,8 @@ sealed class SakiPhotoEditorForm : SakiWindow
     readonly Button localButton=new Button{Text="Local",Width=60,Height=30,Enabled=false};
     readonly CheckBox histogramButton=new CheckBox{Text="Histogram",Appearance=Appearance.Button,TextAlign=ContentAlignment.MiddleCenter,Width=82,Height=30};
     readonly SakiRgbHistogram histogram=new SakiRgbHistogram{Dock=DockStyle.Fill,Visible=false};
-    readonly SakiRawFrame[] rawOriginals=new SakiRawFrame[SlotCount];
-    readonly bool[] originalStandard=new bool[SlotCount];
+    SakiRawFrame[] rawOriginals=new SakiRawFrame[InitialSlotCount];
+    bool[] originalStandard=new bool[InitialSlotCount];
     readonly ComboBox rawMode=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=124,Margin=new Padding(6,5,2,0)};
     readonly Button cameraPreview=new Button{Text="Camera Preview",Width=112,Height=28,Margin=new Padding(2,3,2,3),Enabled=false};
     readonly SakiRawPreviewCache rawCache=new SakiRawPreviewCache(48L*1024*1024);
@@ -689,8 +708,8 @@ sealed class SakiPhotoEditorForm : SakiWindow
             Image=Edited=Aligned=null;
         }
     }
-    readonly SakiComparePictureBox[] views = new SakiComparePictureBox[SlotCount];
-    readonly Label[] captions = new Label[SlotCount];
+    SakiComparePictureBox[] views = new SakiComparePictureBox[InitialSlotCount];
+    Label[] captions = new Label[InitialSlotCount];
     readonly ToolTip tips = new ToolTip();
     Image cinemaLogo;
     SakiPhotoPreset selectedPreset;
@@ -752,7 +771,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     bool expanded;
     bool pendingLayout;
     Panel previewGrid,controlHost;
-    readonly Panel[] previewTiles=new Panel[SlotCount];
+    Panel[] previewTiles=new Panel[InitialSlotCount];
     SakiPhotoControlStack primaryControls,secondaryControls;
     bool arrangingControls;
     SakiPhotoLargePreview largePreview;
@@ -778,7 +797,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     internal SakiBatchOutput Settings {get;private set;}
 
     readonly CheckBox multiSelect=new CheckBox{Text=SakiText.MultiSelect,AutoSize=true,Margin=new Padding(5,8,6,0)};
-    readonly CheckBox[] picks=new CheckBox[SlotCount];
+    CheckBox[] picks=new CheckBox[InitialSlotCount];
     readonly Button lowButton=new Button{Enabled=false};
     readonly ContextMenuStrip effects=new ContextMenuStrip();
 
@@ -793,15 +812,14 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {
         if(pageLoading||closed)return;
         try{
-            using(var dialog=new SaveFileDialog{Title=SakiText.SaveSession,Filter=SakiText.SessionFileFilter,
-                DefaultExt="saki-session.xml",AddExtension=true,OverwritePrompt=true,RestoreDirectory=true,
-                InitialDirectory=sessionPath==null?SakiWorkspace.SessionDirectory:Path.GetDirectoryName(sessionPath),
-                FileName=sessionPath==null?"Session "+DateTime.Now.ToString("yyyy-MM-dd"):Path.GetFileName(sessionPath)}){
+            using(var dialog=new SaveFileDialog{Title=SakiText.SaveSession,Filter=SakiText.SessionSaveFilter,
+                DefaultExt="saki",AddExtension=true,OverwritePrompt=true,RestoreDirectory=true,
+                InitialDirectory=SakiWorkspace.SessionDirectory(sessionPath,paths),
+                FileName=sessionPath==null?"Session "+DateTime.Now.ToString("yyyy-MM-dd"):Path.GetFileName(SakiWorkspace.NamedSessionPath(sessionPath))}){
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                 CommitHistory();UseWaitCursor=true;
                 var saved=SakiWorkspace.Capture(paths,batch,CurrentFrame(),page,panelIndex,multiSelect.Checked);
-                string file=dialog.FileName;
-                if(!SakiWorkspace.IsSessionFile(file))file+=SakiWorkspace.SessionExtension;
+                string file=SakiWorkspace.NamedSessionPath(dialog.FileName);
                 // Do not silently overwrite a file after appending the required extension.
                 if(file!=dialog.FileName&&File.Exists(file)&&MessageBox.Show(this,SakiText.ConfirmSessionOverwrite,
                     "SAKI",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
@@ -815,7 +833,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         if(pageLoading||closed)return;
         try{
             using(var dialog=new OpenFileDialog{Title=SakiText.OpenSession,Filter=SakiText.SessionFileFilter,
-                CheckFileExists=true,RestoreDirectory=true,InitialDirectory=sessionPath==null?SakiWorkspace.SessionDirectory:Path.GetDirectoryName(sessionPath)}){
+                CheckFileExists=true,RestoreDirectory=true,InitialDirectory=SakiWorkspace.SessionDirectory(sessionPath,paths)}){
                 if(dialog.ShowDialog(this)==DialogResult.OK)ResumeSession(dialog.FileName);
             }
         }catch(Exception ex){ReportError(ex);}
@@ -966,13 +984,13 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {stack.AddRow(control,height);}
     void BuildLayout()
     {
-        TableLayoutPanel root=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Padding=new Padding(12), BackColor=Color.White };
+        TableLayoutPanel root=new TableLayoutPanel { Dock=DockStyle.Fill, ColumnCount=1, RowCount=2, Padding=new Padding(0,12,12,12), BackColor=Color.White };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); root.RowStyles.Add(new RowStyle(SizeType.Percent,100)); root.RowStyles.Add(new RowStyle(SizeType.Absolute,48));
-        body=new Panel{Dock=DockStyle.Fill};
+        body=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,3,3,3)};
         BuildPreview();BuildControls();
         body.Controls.Add(previewLayout);body.Controls.Add(controlHost);
         root.Controls.Add(body,0,0);
-        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=5,RowCount=1 };
+        TableLayoutPanel footer=new TableLayoutPanel { Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(15,3,3,3) };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,90)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,168)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,160)); footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,150));
         tips.SetToolTip(preserveMetadata,SakiText.CopySupportedDescriptiveAndCaptureMetadata);
         Button cancel=new Button { Text=SakiText.Cancel,Dock=DockStyle.Fill,DialogResult=DialogResult.Cancel,Margin=new Padding(4,8,4,4) };
@@ -1015,7 +1033,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,30)); panel.RowStyles.Add(new RowStyle(SizeType.Absolute,38)); panel.RowStyles.Add(new RowStyle(SizeType.Percent,100)); panel.RowStyles.Add(new RowStyle(SizeType.Absolute,26));
         previewLayout=panel;
         panel.RowStyles.Add(new RowStyle(SizeType.Absolute,0));
-        var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=Padding.Empty};
+        var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(15,0,0,0)};
         header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         selectionLabel.ForeColor=Color.FromArgb(112,26,58);
         header.Controls.Add(selectionLabel,0,0);
@@ -1026,7 +1044,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         tips.SetToolTip(loadXmp,SakiText.RestoreTheActivePhotoOnlyCtrl);
         tips.SetToolTip(saveOnExport,SakiText.AlsoSaveEditableXmpRecipesBefore);
         saveXmp.Click+=delegate{SaveAdjustments(true);};loadXmp.Click+=delegate{LoadAdjustments(false);};
-        FlowLayoutPanel nav=toolsBar=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=true,AutoScroll=false,Margin=Padding.Empty };
+        FlowLayoutPanel nav=toolsBar=new FlowLayoutPanel { Dock=DockStyle.Fill,WrapContents=true,AutoScroll=false,Margin=new Padding(15,0,0,0) };
         ConfigureToolbarIcons();
         nav.Controls.AddRange(new Control[]{pageLabel,multiSelect,before,undoButton,redoButton,compare,metadataButton,cropButton,straightenButton,wbButton,caButton,lensButton,perspectiveButton,blurButton,spotButton,redEyeButton,localButton,brushButton,gradeButton,histogramButton,clipping,lowButton});
         tips.SetToolTip(multiSelect,SakiText.CheckPhotosAcrossPagesClickTo);
@@ -1064,13 +1082,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         tips.SetToolTip(straightenButton,SakiText.CorrectTheSelectedPhotographSHorizon);
         tips.SetToolTip(compare,SakiText.CompareTheOriginalAndEditedPreview);
         previewGrid=new Panel {Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty,AutoScroll=false};
-        for(int i=0;i<SlotCount;i++) {
-            int index=i;
-            Panel tile=new Panel {BackColor=Color.White,Visible=false};previewTiles[i]=tile;
-            views[i]=new SakiComparePictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.White,Margin=Padding.Empty,Cursor=Cursors.Hand};
-            captions[i]=new SakiRatingCaption {Dock=DockStyle.Bottom,Height=20,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty,ForeColor=Color.DimGray};
-            BuildPhotoTile(index,tile);
-        }
+        for(int i=0;i<SlotCount;i++)CreateGalleryTile(i);
         previewGrid.SizeChanged += delegate {LayoutPreviewTiles();};
         photoPane=new SakiPreviewPane(metadata);
         galleryHost=new Panel{Dock=DockStyle.Fill,BackColor=Color.White,Margin=Padding.Empty};
@@ -1081,7 +1093,8 @@ sealed class SakiPhotoEditorForm : SakiWindow
         previewGrid.MouseWheel+=GalleryWheel;
         galleryHost.MouseWheel+=GalleryWheel;
         photoPane.Stage.Controls.Add(galleryHost);
-        panel.Controls.Add(photoPane,0,2);panel.Controls.Add(BuildSelectionBar(),0,3);panel.Controls.Add(histogram,0,4);
+        panel.Controls.Add(photoPane,0,2);panel.Controls.Add(BuildSelectionBar(),0,3);
+        histogram.Margin=new Padding(15,histogram.Margin.Top,histogram.Margin.Right,histogram.Margin.Bottom);panel.Controls.Add(histogram,0,4);
         metadataButton.Click += delegate { ToggleMetadata(); };
     }
     void ConfigureRawControls(FlowLayoutPanel nav)
@@ -1186,9 +1199,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     int PhotoAt(int slot){return slot>=0&&slot<SlotCount?slotPhotos[slot]:-1;}
     int SlotFor(int index)
     {
-        if(index<0||index>=paths.Count)return -1;
-        int slot=index%SlotCount;
-        return slotPhotos[slot]==index?slot:-1;
+        return index<0||index>=paths.Count?-1:Array.IndexOf(slotPhotos,index);
     }
     int BlockCount(){return Math.Max(1,(paths.Count+BlockSize-1)/BlockSize);}
     int ScrollLimit(){return Math.Max(0,galleryScroll.Maximum-galleryScroll.LargeChange+1);}
@@ -1196,18 +1207,17 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {
         syncingScroll=true;
         try{
-            galleryScroll.Visible=BlockCount()>1;
             galleryHeight=Math.Max(1,previewGrid.ClientSize.Height);
-            galleryScroll.Maximum=(int)Math.Min(Int32.MaxValue-1,(long)BlockCount()*galleryHeight-1);
+            galleryScroll.Maximum=Math.Max(0,galleryGeometry.TotalHeight-1);
             galleryScroll.LargeChange=galleryHeight;
             galleryScroll.SmallChange=Math.Max(1,galleryHeight/12);
             galleryScroll.Value=Math.Max(0,Math.Min(ScrollLimit(),target));
-            page=galleryScroll.Value/galleryHeight;
+            page=galleryGeometry.BlockAt(galleryScroll.Value);
         }finally{syncingScroll=false;}
     }
     void GalleryWheel(object sender,MouseEventArgs e)
     {
-        if(closed||!galleryReady||largePreview!=null||BlockCount()<2||e.Delta==0)return;
+        if(closed||!galleryReady||largePreview!=null||ScrollLimit()==0||e.Delta==0)return;
         if((ModifierKeys&(Keys.Control|Keys.Alt|Keys.Shift))!=0)return;
         int step=(int)Math.Round(e.Delta/120.0*galleryScroll.SmallChange);
         galleryScroll.Value=Math.Max(0,Math.Min(ScrollLimit(),galleryScroll.Value-step));
@@ -1216,13 +1226,9 @@ sealed class SakiPhotoEditorForm : SakiWindow
     }
     void GalleryScrolled()
     {
-        if(syncingScroll||arrangingGallery||closed||!galleryReady)return;
-        int target=galleryScroll.Value/galleryHeight;
-        if(target!=page){
-            // Discard an explicit jump target if the user has scrolled elsewhere.
-            pendingFocus=-1;page=target;
-            LayoutPreviewTiles();
-        }else PositionGalleryTiles();
+        if(syncingScroll||arrangingGallery||closed||!galleryReady||galleryGeometry==null)return;
+        if(galleryGeometry.BlockAt(galleryScroll.Value)!=page)pendingFocus=-1;
+        LayoutPreviewTiles();
         UpdateGalleryFocus();
     }
     void ResetGallerySlots()
@@ -1233,28 +1239,55 @@ sealed class SakiPhotoEditorForm : SakiWindow
             ClearTile(i);slotPhotos[i]=-1;failedSlots[i]=false;slotBounds[i]=Rectangle.Empty;
             previewTiles[i].Visible=false;
         }
-        windowStart=windowEnd=0;
+        windowStart=windowEnd=0;galleryGeometry=null;
+    }
+    void CreateGalleryTile(int index)
+    {
+        var tile=new Panel{BackColor=Color.White,Visible=false};previewTiles[index]=tile;
+        views[index]=new SakiComparePictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,BackColor=Color.White,Margin=Padding.Empty,Cursor=Cursors.Hand};
+        captions[index]=new SakiRatingCaption{Dock=DockStyle.Bottom,Height=20,AutoEllipsis=true,TextAlign=ContentAlignment.MiddleCenter,Margin=Padding.Empty,ForeColor=Color.DimGray};
+        BuildPhotoTile(index,tile);
+    }
+    void EnsureGallerySlots(int required)
+    {
+        if(required<=SlotCount)return;
+        int old=SlotCount;
+        Array.Resize(ref slotPhotos,required);Array.Resize(ref failedSlots,required);Array.Resize(ref slotBounds,required);
+        Array.Resize(ref originals,required);Array.Resize(ref alignedOriginals,required);
+        Array.Resize(ref rawOriginals,required);Array.Resize(ref originalStandard,required);
+        Array.Resize(ref views,required);Array.Resize(ref captions,required);
+        Array.Resize(ref previewTiles,required);Array.Resize(ref picks,required);
+        for(int i=old;i<required;i++){slotPhotos[i]=-1;CreateGalleryTile(i);}
     }
     void AssignGalleryWindow()
     {
-        int first=Math.Max(0,page-1)*BlockSize;
-        int last=Math.Min(paths.Count,(page+2)*BlockSize);
+        int first=page*BlockSize;
+        int last=Math.Min(paths.Count,(galleryGeometry.BlockAt(galleryScroll.Value+galleryHeight-1)+1)*BlockSize);
+        if(pendingFocus>=0){
+            first=Math.Min(first,pendingFocus/BlockSize*BlockSize);
+            last=Math.Min(paths.Count,Math.Max(last,(pendingFocus/BlockSize+1)*BlockSize));
+        }
+        int capacity=Math.Max(InitialSlotCount,last-first);
+        int next=Math.Min(paths.Count,last+BlockSize);
+        if(next-first<=capacity)last=next;
+        int previous=Math.Max(0,first-BlockSize);
+        if(last-previous<=capacity)first=previous;
         if(first==windowStart&&last==windowEnd)return;
         if(!pageLoading)CommitHistory();
         pageRevision++;
         if(pageWorker!=null&&pageWorker.IsBusy)pageWorker.CancelAsync();
         for(int i=0;i<SlotCount;i++){
             int index=PhotoAt(i);
-            if(index>=first&&index<last)continue;
-            if(index<0)continue;
+            if(index<0||(index>=first&&index<last))continue;
             if(i==activeTile){activeTile=panelIndex=-1;}
             ClearTile(i);slotPhotos[i]=-1;failedSlots[i]=false;slotBounds[i]=Rectangle.Empty;
             previewTiles[i].Visible=false;
         }
+        EnsureGallerySlots(last-first);
         windowStart=first;windowEnd=last;
         for(int index=first;index<last;index++){
-            int slot=index%SlotCount;
-            if(slotPhotos[slot]==index)continue;
+            if(SlotFor(index)>=0)continue;
+            int slot=Array.IndexOf(slotPhotos,-1);
             slotPhotos[slot]=index;
             SetPhotoTitle(slot,paths[index]);
             tips.SetToolTip(views[slot],paths[index]);tips.SetToolTip(captions[slot],paths[index]);
@@ -1262,34 +1295,36 @@ sealed class SakiPhotoEditorForm : SakiWindow
         UpdateSelection();
         ScheduleGalleryLoad();
     }
-    void MeasureGalleryBlock(int first)
+    void MeasureGallery()
     {
-        int count=Math.Min(BlockSize,windowEnd-first);
-        if(count<=0)return;
-        var sizes=new Size[count];
-        for(int i=0;i<count;i++){
-            int slot=(first+i)%SlotCount;
-            Image image=views[slot].Image??originals[slot];
-            sizes[i]=image==null?new Size(4,3):image.Size;
-        }
         int footer=picks[0].Parent.Height;
-        var boxes=SakiPreviewMosaic.Measure(previewGrid.ClientSize,sizes,Math.Max(4,footer/3),footer);
-        if(boxes.Length!=count)return;
-        int n=first;
-        foreach(Rectangle box in boxes)slotBounds[n++%SlotCount]=box;
+        int spacing=Math.Max(4,footer/3);
+        if(galleryGeometry==null)galleryGeometry=new SakiGalleryGeometry(paths.Count,BlockSize);
+        galleryGeometry.Resize(previewGrid.ClientSize,spacing,footer);
+        for(int slot=0;slot<SlotCount;slot++){
+            int index=PhotoAt(slot);
+            Image image=views[slot].Image??originals[slot];
+            if(index>=0&&image!=null)galleryGeometry.Record(index,image.Size);
+        }
+        galleryGeometry.Reflow();
     }
     void LayoutPreviewTiles()
     {
-        if(previewGrid==null||previewTiles[SlotCount-1]==null||closed||!galleryReady||arrangingGallery)return;
+        if(previewGrid==null||previewTiles[InitialSlotCount-1]==null||closed||!galleryReady||arrangingGallery)return;
         arrangingGallery=true;
         try{
-            int h=Math.Max(1,previewGrid.ClientSize.Height);
-            if(h!=galleryHeight){
-                double fraction=galleryScroll.Value/(double)galleryHeight;
-                SetScrollGeometry((int)Math.Min(Int32.MaxValue-1,fraction*h));
-            }
+            int anchor=galleryGeometry==null?galleryJump:galleryGeometry.BlockAt(galleryScroll.Value);
+            double fraction=galleryGeometry==null?0:galleryGeometry.Fraction(anchor,galleryScroll.Value);
+            bool atEnd=galleryGeometry!=null&&ScrollLimit()>0&&galleryScroll.Value==ScrollLimit();
+            galleryScroll.Visible=BlockCount()>1;
+            MeasureGallery();
+            int target=galleryJump>=0?galleryGeometry.Top(galleryJump):
+                atEnd?galleryGeometry.TotalHeight:galleryGeometry.Offset(Math.Max(0,anchor),fraction);
+            galleryJump=-1;
+            SetScrollGeometry(target);
             AssignGalleryWindow();
-            for(int first=windowStart;first<windowEnd;first+=BlockSize)MeasureGalleryBlock(first);
+            for(int slot=0;slot<SlotCount;slot++)
+                slotBounds[slot]=PhotoAt(slot)<0?Rectangle.Empty:galleryGeometry.Bounds(PhotoAt(slot));
             PositionGalleryTiles();
         }finally{arrangingGallery=false;}
     }
@@ -1297,7 +1332,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     {
         if(PhotoAt(slot)<0)return false;
         var box=slotBounds[slot];
-        long top=(long)(PhotoAt(slot)/BlockSize)*galleryHeight-galleryScroll.Value+box.Y;
+        long top=(long)box.Y-galleryScroll.Value;
         return box.Width>0&&box.Height>0&&top<galleryHeight&&top+box.Height>0;
     }
     void PositionGalleryTiles()
@@ -1309,8 +1344,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
                 Panel tile=previewTiles[slot];
                 if(!SlotVisible(slot)){tile.Visible=false;continue;}
                 int index=PhotoAt(slot);
-                var box=slotBounds[slot];
-                box.Y+=(int)((long)(index/BlockSize)*galleryHeight-galleryScroll.Value);
+                var box=slotBounds[slot];box.Y-=galleryScroll.Value;
                 if(tile.Bounds!=box)tile.Bounds=box;
                 tile.Visible=true;first=Math.Min(first,index);last=Math.Max(last,index);
             }
@@ -1378,7 +1412,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     void ArrangeTools()
     {
         if(toolsBar==null||previewLayout==null||closed)return;
-        int room=previewLayout.ClientSize.Width;
+        int room=toolsBar.ClientSize.Width;
         if(room<100)return;
         int used=0,row=0,total=0;
         foreach(Control item in toolsBar.Controls){
@@ -1608,7 +1642,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
     ToolStrip BuildSelectionBar()
     {
         var strip=new ToolStrip{GripStyle=ToolStripGripStyle.Hidden,Dock=DockStyle.Fill,AutoSize=false,
-            Margin=Padding.Empty,BackColor=Color.White,RenderMode=ToolStripRenderMode.System,CanOverflow=true};
+            Margin=new Padding(15,0,0,0),BackColor=Color.White,RenderMode=ToolStripRenderMode.System,CanOverflow=true};
         sessionMenu.DropDownItems.Add(SakiText.SaveSession,null,delegate{SaveSession();});
         sessionMenu.DropDownItems.Add(SakiText.OpenSession,null,delegate{OpenNamedSession();});
         var resume=sessionMenu.DropDownItems.Add(SakiText.ResumeSession,null,delegate{ResumeSession();});
@@ -1911,9 +1945,7 @@ sealed class SakiPhotoEditorForm : SakiWindow
         pendingFocus=preferredTile<0?-1:page*BlockSize+preferredTile;
         InvalidateLargePreview();
         if(largePreview!=null&&!largePreview.IsDisposed)largePreview.SuspendForPage(page*BlockSize+Math.Max(0,preferredTile));
-        int target=(int)Math.Min(Int32.MaxValue-1,(long)page*Math.Max(1,previewGrid.ClientSize.Height));
-        arrangingGallery=true;
-        try{SetScrollGeometry(target);}finally{arrangingGallery=false;}
+        galleryJump=page;
         LayoutPreviewTiles();UpdateBatchButtons();
         StartGalleryWorker();
     }
@@ -1935,13 +1967,13 @@ sealed class SakiPhotoEditorForm : SakiWindow
     List<PageTile> CollectGalleryTiles()
     {
         var tiles=new List<PageTile>();
-        int first=page*BlockSize,last=Math.Min(paths.Count,first+BlockSize);
-        // A jump or initial opening loads the requested block first; adjacent blocks prefetch afterwards.
+        int focus=pendingFocus<0?page:pendingFocus/BlockSize;
+        int first=focus*BlockSize,last=Math.Min(paths.Count,first+BlockSize);
         for(int i=first;i<last;i++)QueueGalleryTile(tiles,i);
+        if(tiles.Count==0)
+            for(int i=page*BlockSize;i<Math.Min(paths.Count,(galleryGeometry.BlockAt(galleryScroll.Value+galleryHeight-1)+1)*BlockSize);i++)QueueGalleryTile(tiles,i);
         if(!pageLoading&&tiles.Count==0)
-            for(int i=last;i<windowEnd;i++)QueueGalleryTile(tiles,i);
-        if(!pageLoading&&tiles.Count==0)
-            for(int i=windowStart;i<first;i++)QueueGalleryTile(tiles,i);
+            for(int i=windowStart;i<windowEnd;i++)QueueGalleryTile(tiles,i);
         return tiles;
     }
     void StartGalleryWorker()
@@ -2538,9 +2570,7 @@ sealed class SakiPreviewMosaic
         var rows=ChooseRows();
         if(rows==null)return new Rectangle[0];
         AllocateHeight(rows);
-        int total=gap*(rows.Count-1);
-        foreach(Row row in rows)total+=row.Height+footer;
-        int y=(height-total)/2;
+        int y=gap;
         var bounds=new Rectangle[aspects.Length];
         foreach(Row row in rows){
             int x=(width-(int)RowWidth(row,row.Height))/2;
@@ -2552,6 +2582,101 @@ sealed class SakiPreviewMosaic
             y+=row.Height+footer+gap;
         }
         return bounds;
+    }
+}
+
+// Cache only image dimensions and tile rectangles outside the rendered viewport.
+sealed class SakiGalleryGeometry
+{
+    readonly int count,blockSize;
+    readonly Size[] sizes;
+    readonly Rectangle[][] layouts;
+    readonly int[] offsets;
+    readonly HashSet<int> dirty=new HashSet<int>();
+    Size canvas;
+    int gap,footer;
+    internal SakiGalleryGeometry(int count,int blockSize)
+    {
+        this.count=count;this.blockSize=blockSize;
+        int blocks=Math.Max(1,(count+blockSize-1)/blockSize);
+        sizes=new Size[count];layouts=new Rectangle[blocks][];offsets=new int[blocks+1];
+    }
+    internal int TotalHeight{get{return count==0?0:offsets[layouts.Length]+gap;}}
+    internal int Top(int block){return offsets[Math.Max(0,Math.Min(layouts.Length-1,block))];}
+    internal int BlockAt(int position)
+    {
+        int index=Array.BinarySearch(offsets,Math.Max(0,position));
+        if(index<0)index=~index-1;
+        return Math.Max(0,Math.Min(layouts.Length-1,index));
+    }
+    internal double Fraction(int block,int position)
+    {
+        return Math.Max(0,Math.Min(1,(position-Top(block))/(double)Math.Max(1,offsets[block+1]-Top(block))));
+    }
+    internal int Offset(int block,double fraction)
+    {
+        block=Math.Max(0,Math.Min(layouts.Length-1,block));
+        return Top(block)+(int)Math.Round((offsets[block+1]-Top(block))*fraction);
+    }
+    internal Rectangle Bounds(int index)
+    {
+        var box=layouts[index/blockSize][index%blockSize];
+        box.Y+=Top(index/blockSize);return box;
+    }
+    internal void Resize(Size size,int spacing,int caption)
+    {
+        size=new Size(Math.Max(1,size.Width),Math.Max(1,size.Height));
+        if(size==canvas&&spacing==gap&&caption==footer)return;
+        canvas=size;gap=spacing;footer=caption;
+        var defaults=new Dictionary<int,Rectangle[]>();
+        for(int block=0;block<layouts.Length;block++){
+            int first=block*blockSize,n=Math.Min(blockSize,count-first);
+            if(n<=0){layouts[block]=new Rectangle[0];continue;}
+            bool known=false;
+            for(int i=0;i<n;i++)if(!sizes[first+i].IsEmpty){known=true;break;}
+            Rectangle[] boxes;
+            if(!known&&defaults.TryGetValue(n,out boxes)){layouts[block]=boxes;continue;}
+            boxes=Measure(block);layouts[block]=boxes;
+            if(!known)defaults[n]=boxes;
+        }
+        dirty.Clear();BuildOffsets();
+    }
+    internal void Record(int index,Size size)
+    {
+        if(sizes[index]==size)return;
+        sizes[index]=size;dirty.Add(index/blockSize);
+    }
+    internal void Reflow()
+    {
+        if(dirty.Count==0)return;
+        foreach(int block in dirty)layouts[block]=Measure(block);
+        dirty.Clear();BuildOffsets();
+    }
+    Rectangle[] Measure(int block)
+    {
+        int first=block*blockSize,n=Math.Min(blockSize,count-first);
+        var photos=new Size[n];
+        for(int i=0;i<n;i++)photos[i]=sizes[first+i].IsEmpty?new Size(4,3):sizes[first+i];
+        var boxes=SakiPreviewMosaic.Measure(canvas,photos,gap,footer);
+        if(boxes.Length==n)return boxes;
+        // Very narrow galleries and extreme panoramas can need more than one viewport.
+        boxes=new Rectangle[n];int y=gap,w=Math.Max(1,canvas.Width-2*gap);
+        for(int i=0;i<n;i++){
+            int h=Math.Max(1,(int)Math.Min(Math.Max(1,canvas.Height-footer),w*(double)photos[i].Height/Math.Max(1,photos[i].Width)));
+            int width=Math.Max(1,Math.Min(w,(int)Math.Min(w,h*(double)photos[i].Width/Math.Max(1,photos[i].Height))));
+            boxes[i]=new Rectangle((canvas.Width-width)/2,y,width,h+footer);y+=h+footer+gap;
+        }
+        return boxes;
+    }
+    void BuildOffsets()
+    {
+        int block=0;
+        foreach(var boxes in layouts){
+            int bottom=0;
+            foreach(var box in boxes)bottom=Math.Max(bottom,box.Bottom);
+            offsets[block+1]=(int)Math.Min(Int32.MaxValue-gap,(long)offsets[block]+bottom);
+            block++;
+        }
     }
 }
 

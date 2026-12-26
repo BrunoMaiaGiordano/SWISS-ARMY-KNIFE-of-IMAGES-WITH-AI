@@ -12,7 +12,9 @@
     internal const string SessionSaved = "Session saved";
     internal const string ReplaceSession = "Open the last saved session? Unsaved changes in this batch will be lost.";
     internal const string OpenSession = "Open Session...";
-    internal const string SessionFileFilter = "SAKI Session (*.saki-session.xml)|*.saki-session.xml";
+    internal const string SessionFileType = "SAKI Absolute CINEMA Session";
+    internal const string SessionSaveFilter = "SAKI Session (*.saki)|*.saki";
+    internal const string SessionFileFilter = "SAKI Sessions (*.saki; *.saki-session.xml)|*.saki;*.saki-session.xml";
     internal const string ReplaceWithNamedSession = "Open this session? Unsaved changes in the current batch will be lost.";
     internal const string ConfirmSessionOverwrite = "Replace the existing session file?";
     internal const string OpenOneSession = "Select one session file at a time.";

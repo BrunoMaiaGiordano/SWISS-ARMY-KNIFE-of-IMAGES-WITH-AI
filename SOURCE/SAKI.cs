@@ -110,6 +110,14 @@ internal static class Program
     static void ProcessarComando(string[] args)
     {
         string acao = args[0];
+        if (acao == "-session" || SakiWorkspace.IsSessionFile(acao))
+        {
+            int index=acao=="-session"?1:0;
+            if(args.Length!=index+1){MessageBox.Show(SakiText.OpenOneSession,"SAKI");return;}
+            try{OpenSessionFile(args[index]);}
+            catch(Exception ex){MessageBox.Show(SakiText.BatchOperationFailed+ex.Message,"SAKI",MessageBoxButtons.OK,MessageBoxIcon.Error);}
+            return;
+        }
         if (acao == "-shell" && args.Length >= 2)
         {
             AbrirSelecao(args[1], true);
@@ -178,10 +186,7 @@ internal static class Program
             if (files == null || files.Count == 0) return;
             if(!explorer&&acao=="-photoedit"&&files.Exists(SakiWorkspace.IsSessionFile)){
                 if(files.Count!=1){MessageBox.Show(SakiText.OpenOneSession,"SAKI");return;}
-                var session=SakiWorkspace.ReadNamed(files[0],new List<SakiCube>());
-                if(session.Missing>0&&MessageBox.Show(String.Format(SakiText.MissingPhotos,session.Missing),"SAKI",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
-                SakiWorkspace.Remember(files[0]);
-                SakiExport.AbrirJanelaEdicaoFotos(session.Files,session);return;
+                OpenSessionFile(files[0]);return;
             }
             if (acao == "-about") MostrarSobre();
             else ExecutarLote(acao, files);
@@ -191,6 +196,16 @@ internal static class Program
             MessageBox.Show(SakiText.BatchOperationFailed + ex.Message, "SAKI | " + acao,
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    static void OpenSessionFile(string path)
+    {
+        if(!SakiWorkspace.IsSessionFile(path))throw new InvalidDataException(SakiText.OpenOneSession);
+        path=Path.GetFullPath(path);
+        var session=SakiWorkspace.ReadNamed(path,new List<SakiCube>());
+        if(session.Missing>0&&MessageBox.Show(String.Format(SakiText.MissingPhotos,session.Missing),"SAKI",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+        SakiWorkspace.Remember(path);
+        SakiExport.AbrirJanelaEdicaoFotos(session.Files,session);
     }
 
     static List<string> EscolherFotos(bool sessions=false)
@@ -406,6 +421,14 @@ internal static class SakiDesktopShortcut
         }
         foreach(byte[] frame in frames)writer.Write(frame);
     }
+    internal static string EnsureIcon()
+    {
+        string path=IconPath();
+        using(var logo=SakiCinemaLogo.Create())
+        using(var square=Artwork(logo))
+            SakiWorkspace.Write(path,delegate(BinaryWriter w){WriteIcon(w,square);});
+        return path;
+    }
     static object Invoke(object obj,string name,BindingFlags flags,params object[] args)
     {
         return obj.GetType().InvokeMember(name,flags,null,obj,args);
@@ -429,9 +452,7 @@ internal static class SakiDesktopShortcut
                 }
             }
             if(remove){File.Delete(path);return;}
-            using(var logo=SakiCinemaLogo.Create())
-            using(var square=Artwork(logo))
-                SakiWorkspace.Write(icon,delegate(BinaryWriter w){WriteIcon(w,square);});
+            if(!File.Exists(icon))EnsureIcon();
             Invoke(link,"TargetPath",BindingFlags.SetProperty,Application.ExecutablePath);
             Invoke(link,"Arguments",BindingFlags.SetProperty,Args);
             Invoke(link,"WorkingDirectory",BindingFlags.SetProperty,Application.StartupPath);
@@ -586,6 +607,9 @@ internal static class SakiExplorer
 
     const string registryUninstallPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CaniveteSuicoImagens";
 
+    const string SessionProgId="SAKI.AbsoluteCinema.Session";
+    const string ClassesPath=@"Software\Classes\";
+
     const int SHCNE_ASSOCCHANGED = 0x08000000;
     const uint SHCNF_IDLIST = 0;
 
@@ -615,6 +639,11 @@ internal static class SakiExplorer
         string icone = IconeDoMenu(exePath);
 
         SakiShellSelection.Register(exePath);
+        string sessionIcon=icone;
+        try{sessionIcon="\""+SakiDesktopShortcut.EnsureIcon()+"\",0";}
+        catch(Exception ex){avisos.Add(SakiText.InstallerIcon+ex.Message);}
+        try{RegisterSessionFile(exePath,sessionIcon);}
+        catch(Exception ex){avisos.Add(SakiText.SessionFileType+": "+ex.Message);}
 
         foreach (string ext in SakiImageIO.Extensions)
         {
@@ -671,6 +700,39 @@ internal static class SakiExplorer
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
     }
 
+    internal static void RegisterSessionFile(string exePath,string icon)
+    {
+        using(var kind=Registry.CurrentUser.CreateSubKey(ClassesPath+SessionProgId)){
+            kind.SetValue("",SakiText.SessionFileType);
+            using(var defaultIcon=kind.CreateSubKey("DefaultIcon"))defaultIcon.SetValue("",icon);
+            using(var shell=kind.CreateSubKey("shell")){
+                shell.SetValue("","open");
+                using(var command=shell.CreateSubKey(@"open\command"))
+                    command.SetValue("","\""+exePath+"\" -session \"%1\"");
+            }
+        }
+        string registered=null;
+        using(var extension=Registry.ClassesRoot.OpenSubKey(SakiWorkspace.SessionExtension))
+            if(extension!=null)registered=extension.GetValue("") as string;
+        using(var extension=Registry.CurrentUser.CreateSubKey(ClassesPath+SakiWorkspace.SessionExtension)){
+            // Respect an existing association rather than replacing another handler.
+            if(String.IsNullOrEmpty(registered)&&String.IsNullOrEmpty(extension.GetValue("") as string))
+                extension.SetValue("",SessionProgId);
+            using(var openWith=extension.CreateSubKey("OpenWithProgids"))openWith.SetValue(SessionProgId,"");
+        }
+    }
+
+    internal static void UnregisterSessionFile(List<string> errors)
+    {
+        try{
+            using(var openWith=Registry.CurrentUser.OpenSubKey(ClassesPath+SakiWorkspace.SessionExtension+@"\OpenWithProgids",true))
+                if(openWith!=null)openWith.DeleteValue(SessionProgId,false);
+        }catch(Exception ex){errors.Add(SakiText.SessionFileType+": "+ex.Message);}
+        // Windows ignores extension defaults that point to an unregistered ProgID.
+        // Leave other handlers and the user's default-app choice untouched.
+        RemoverChaveRegistro(ClassesPath+SessionProgId,errors);
+    }
+
     static void InstalarMenuRaw(string icone, List<string> avisos)
     {
         foreach(string ext in SakiRaw.Extensions){
@@ -706,6 +768,7 @@ internal static class SakiExplorer
             RemoverChaveRegistro(string.Format(baseMenuPath, ext), falhas);
         foreach(string ext in SakiRaw.Extensions)RemoverChaveRegistro(string.Format(baseMenuPath,ext),falhas);
 
+        UnregisterSessionFile(falhas);
         SakiDesktopShortcut.Remove(falhas);
         SakiShellSelection.Unregister(falhas);
         RemoverChaveRegistro(string.Format(baseMenuPath, "pdf"), falhas);
