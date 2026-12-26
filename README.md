@@ -1,35 +1,25 @@
-/¯¯¯¯/\¯¯¯¯\`·.''/¯¯¯¯/\¯¯¯¯\`·.'|¯¯¯¯|:|¯¯¯¯|`·.|¯¯¯¯|`·.
-\____\::¯¯¯¯`·.'|.·´`·.·|::|`·.·´`·|:::|·.·´`·.|/____/`·.'|.·´`·.·|:::
-____::\¯¯¯¯\`·.'|.·´`·.·|¨¨|       |:::|·.·´`·.|\¯¯¯¯\·./'|.·´`·.·|:::
-\____\/____/`·.'|____|::|____|:::|____|:|____|`·.|____|:::
- '`·.:::::::::::::`·./'`·.:::::`·'`·.:::::`·.'`·.:::::`·`·.::::'`·.'`·.:::::`·.
-SWISS ARMY KNIFE of IMAGES
+[![aislop](https://badges.scanaislop.com/score/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI.svg)](https://scanaislop.com/BrunoMaiaGiordano/SWISS-ARMY-KNIFE-of-IMAGES-WITH-AI)
+SAKI Absolute Cinema is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, RAW, TIFF, HEIC, HEIF, AVIF and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
 
-
-SAKI-0.1 is a simple, compiled C program designed for essential batch image manipulation, supporting JPG, PNG, BMP, GIF, WEBP, and JFIF formats. It installs locally and adds an entry to the Windows Explorer context menu—labeled "SWISS ARMY KNIFE of IMAGES"—offering the following functions::
-
-👁View/Slideshow
-🔀Convert image(s)
-ASCII Art Support
-📐Resize
-<(o)> Resize With A.I.
-🌀 Rotate 90°
+🙌 Absolute CINEMA! - Powerful and extremely simple RAW photo editor.
+👁 View/Slideshow - A simple and fast image viewer 
+🔀 Convert image(s) - Convert between JPG, PNG,GIF, WEBP, JFIF, TIFF etc.
+(<o>) Restore with AI - 
 🆔 Batch Rename
+▦ Create Collage
+🫀 Pixel Art
+📐 Resize for Web
+🌀 Rotate
+₪ Create ASCII Art
+ℹ About
 
+SAKI Absolute Cinema is an accessible, professional-grade image editor that supports RAW files (For various cameras, thanks to libraw)
+
+It offers features comparable to the best competing software on the market, along with a few extras (like AI Native Upscale and pixel art editor). It leverages your existing familiarity with Windows or Linux environments for photo editing; restore with AI; collages; pixel art et. If you know how to use Windows and are comfortable with Linux graphical interfaces, you will know how to use SAKI Absolute Cinema.
 
 INSTALLATION
 -------------
-Unzip the ZIP file, open the "SAKI-0.3" folder, and run the "SAKI-0.3.exe" file. Don't worry; it performs a local installation that does not require Administrator privileges.
 
-ATTENTION: After installation, do not delete the SAKI-0.1.exe file or the folder. They will likely be in your Windows Downloads folder; leave them there. You may delete the ZIP file if you wish.
-
-The C# code is simple and utilizes Microsoft .NET along with the CSC compiler built into Windows 10/11.
-
-To compile the SAKI-0.1.cs code, open a Windows terminal inside the unzipped folder and enter the following command:
-
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /target:winexe /win32icon:seu_icone.ico /r:System.Windows.Forms.dll /r:System.Drawing.dll SAKI-0.1.cs
-
-You can also compile it using Visual Studio. with a similar command. The installer contains libwebp.dll (BSD-3-Clause license), vcomp140.dll (Visual Studio)
 
 
 SAKI 0.5 - november, 21th, 2015
